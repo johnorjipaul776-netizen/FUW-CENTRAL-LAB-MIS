@@ -20,7 +20,7 @@ const canEnterResults = isStaff;
 const canReview = reviewerRoles.includes(session.role);
 const page = mountShell(session, { pageId: "results", title: "Results & Approvals" });
 
-page.content.innerHTML = `
+page.innerHTML = `
   <section class="page-section">
     <div class="section-heading">
       <h2>Assigned tests</h2>

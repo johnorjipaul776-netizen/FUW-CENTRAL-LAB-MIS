@@ -3,8 +3,8 @@ import { mountShell } from "../layouts/shell.js";
 import { esc } from "../utils/dom.js";
 import {
   collection, getDocs, query, where
-} from "firebase/firestore";
-import { httpsCallable } from "firebase/functions";
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
 import { db, functions } from "../config/firebase.js";
 
 const session = await requireSession("inventory");
@@ -25,7 +25,7 @@ const page = mountShell(session, {
   title: "Reagent Inventory"
 });
 
-const content = page.content || page;
+const content = page;
 content.innerHTML = `
 <section class="section-card">
   <div class="section-heading">

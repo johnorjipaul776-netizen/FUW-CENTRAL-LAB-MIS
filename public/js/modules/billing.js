@@ -11,7 +11,7 @@ const role = session.role || session.user?.role || "";
 const managers = ["administrator", "director", "finance_officer"].includes(role);
 const page = mountShell(session, { pageId: "billing", title: "Billing & Payments" });
 
-page.content.innerHTML = `
+page.innerHTML = `
   ${managers ? `
   <section class="page-section">
     <h2>Create invoice</h2>
@@ -41,8 +41,8 @@ page.content.innerHTML = `
   <div id="billing-feedback" aria-live="polite"></div>
 `;
 
-const list = page.content.querySelector("#invoice-list");
-const feedback = page.content.querySelector("#billing-feedback");
+const list = page.querySelector("#invoice-list");
+const feedback = page.querySelector("#billing-feedback");
 
 const call = (action, data) => httpsCallable(functions, "manageBilling")({ action, ...data });
 
@@ -145,7 +145,7 @@ async function voidInvoice(id) {
   }
 }
 
-const form = page.content.querySelector("#invoice-form");
+const form = page.querySelector("#invoice-form");
 if (form) {
   form.addEventListener("submit", async event => {
     event.preventDefault();

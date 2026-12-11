@@ -16,13 +16,18 @@ const page = mountShell(session, {
   title: titles[pageId] || "Equipment Assurance"
 });
 
-page.content.innerHTML = `
+page.innerHTML = `
   <section class="page-section">
     <p>Manage equipment assurance records using the existing authorized workflows.</p>
+    <div id="assurance-load-error" aria-live="polite"></div>
+    <button id="assurance-retry" class="btn btn--outline" type="button" hidden>Retry loading records</button>
     <div id="assurance-workspace"></div>
   </section>
 `;
 
+const loadError = page.querySelector("#assurance-load-error");
+const retryButton = page.querySelector("#assurance-retry");
+const workspace = page.querySelector("#assurance-workspace");
 let equipmentRecords = [];
 
 async function refreshEquipment() {
@@ -34,13 +39,29 @@ async function refreshEquipment() {
   return equipmentRecords;
 }
 
-await refreshEquipment();
+async function loadEquipmentAssurance() {
+  loadError.textContent = "";
+  loadError.className = "";
+  retryButton.hidden = true;
+  retryButton.disabled = true;
+  workspace.textContent = "Loading equipment records…";
 
-await mountEquipmentAssurance(
-  page.content.querySelector("#assurance-workspace"),
-  {
-    session,
-    getEquipmentRecords: () => equipmentRecords,
-    refreshEquipment
+  try {
+    await refreshEquipment();
+    await mountEquipmentAssurance(workspace, {
+      session,
+      getEquipmentRecords: () => equipmentRecords,
+      refreshEquipment
+    });
+  } catch (error) {
+    workspace.textContent = "";
+    loadError.className = "alert alert--danger";
+    loadError.textContent = error?.message || "Unable to load equipment records. Check your access and connection, then retry.";
+    retryButton.hidden = false;
+  } finally {
+    retryButton.disabled = false;
   }
-);
+}
+
+retryButton.addEventListener("click", loadEquipmentAssurance);
+await loadEquipmentAssurance();

@@ -19,7 +19,7 @@ const page = mountShell(session, {
   title: "Safety Incidents"
 });
 
-page.content.innerHTML = `
+page.innerHTML = `
 <section class="page-section">
   <div class="section-heading">
     <div>
@@ -67,9 +67,9 @@ page.content.innerHTML = `
 </section>
 `;
 
-const form = page.content.querySelector("#incident-form");
-const feedback = page.content.querySelector("#incident-feedback");
-const list = page.content.querySelector("#incident-list");
+const form = page.querySelector("#incident-form");
+const feedback = page.querySelector("#incident-feedback");
+const list = page.querySelector("#incident-list");
 const callable = httpsCallable(functions, "manageSafetyIncident");
 
 function showMessage(message, isError = false) {
@@ -201,7 +201,7 @@ list.addEventListener("click", async event => {
   }
 });
 
-page.content.querySelector("#refresh-incidents")
+page.querySelector("#refresh-incidents")
   .addEventListener("click", loadIncidents);
 
 await loadIncidents();
