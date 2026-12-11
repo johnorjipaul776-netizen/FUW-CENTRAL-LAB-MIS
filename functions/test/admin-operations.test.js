@@ -10,6 +10,7 @@ const vm = require("node:vm");
 
 const INDEX_SOURCE = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
 const TEST_EXPORTS = `\nmodule.exports.__test = {
+  normalizeFirebasePrivateKey,
   signalLateAuthWrite,
   acquireOperationLease,
   claimOperationAttempt,
@@ -318,6 +319,40 @@ test("Functions initialize through modular Admin SDK entry points", () => {
   const harness = makeHarness();
   assert.deepEqual(harness.sdkCalls, { initializeApp: 1, getFirestore: 1, getAuth: 1 });
   assert.equal(typeof harness.handlers.adminCreateUser, "function");
+});
+
+test("Firebase Admin key normalization accepts multiline PEM with CRLF and surrounding whitespace", () => {
+  const { internals } = makeHarness();
+  const pem = "-----BEGIN PRIVATE KEY-----\nkey-material\n-----END PRIVATE KEY-----";
+
+  assert.equal(
+    internals.normalizeFirebasePrivateKey(` \t${pem.replace(/\n/g, "\r\n")}\r\n `),
+    pem
+  );
+});
+
+test("Firebase Admin key normalization expands escaped newlines", () => {
+  const { internals } = makeHarness();
+  const pem = "-----BEGIN PRIVATE KEY-----\nkey-material\n-----END PRIVATE KEY-----";
+  const escapedPem = pem.replace(/\n/g, "\\n");
+  const escapedCrlfPem = pem.replace(/\n/g, "\\r\\n");
+
+  assert.equal(internals.normalizeFirebasePrivateKey(` ${escapedPem} `), pem);
+  assert.equal(internals.normalizeFirebasePrivateKey(escapedCrlfPem), pem);
+});
+
+test("Firebase Admin key normalization rejects malformed PEM without exposing its contents", () => {
+  const { internals } = makeHarness();
+  const sensitiveText = "do-not-include-this-key-content";
+
+  assert.throws(
+    () => internals.normalizeFirebasePrivateKey(`-----BEGIN PRIVATE KEY-----${sensitiveText}`),
+    error => {
+      assert.match(error.message, /FIREBASE_PRIVATE_KEY/);
+      assert.equal(error.message.includes(sensitiveText), false);
+      return true;
+    }
+  );
 });
 
 function seedEquipmentRegistrar(db, { role = "coordinator", status = "active" } = {}) {

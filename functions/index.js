@@ -7,6 +7,22 @@ const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue, Timestamp, AggregateField } = require("firebase-admin/firestore");
 
+function normalizeFirebasePrivateKey(value) {
+  const diagnostic = "FIREBASE_PRIVATE_KEY must be a valid PEM private key.";
+  if (typeof value !== "string") throw new Error(diagnostic);
+
+  const privateKey = value
+    .replace(/\\r\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\r\n?/g, "\n")
+    .trim();
+  if (!privateKey.startsWith("-----BEGIN PRIVATE KEY-----")
+    || !privateKey.endsWith("-----END PRIVATE KEY-----")) {
+    throw new Error(diagnostic);
+  }
+  return privateKey;
+}
+
 const isVercelRuntime = typeof process !== "undefined" && Boolean(process.env && process.env.VERCEL);
 if (isVercelRuntime) {
   const { cert, getApps } = require("firebase-admin/app");
@@ -17,13 +33,18 @@ if (isVercelRuntime) {
     throw new Error("Vercel Firebase Admin credentials are missing or target the wrong project.");
   }
   if (!getApps().length) {
-    initializeApp({
-      credential: cert({
+    const normalizedPrivateKey = normalizeFirebasePrivateKey(privateKey);
+    let credential;
+    try {
+      credential = cert({
         projectId,
         clientEmail,
-        privateKey: privateKey.replace(/\\n/g, "\n")
-      })
-    });
+        privateKey: normalizedPrivateKey
+      });
+    } catch {
+      throw new Error("Vercel Firebase Admin credentials are invalid; check the PEM formatting and service-account values.");
+    }
+    initializeApp({ credential });
   }
 } else {
   initializeApp();
