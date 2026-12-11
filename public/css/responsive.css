@@ -1,0 +1,24 @@
+@media (max-width:1023px){
+  .sidebar{transform:translateX(-100%)}
+  .sidebar.is-open{transform:none}
+  .main-col{margin-left:0}
+  .menu-btn{display:grid}
+  .grid--4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid--3{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:639px){
+  .topbar{padding:0 var(--s3);gap:var(--s2)}
+  .page{padding:var(--s4)}
+  h1{font-size:24px;line-height:32px}
+  .grid--4,.grid--3{grid-template-columns:1fr}
+  .user-chip__meta{display:none}
+  .kv{grid-template-columns:1fr}
+  .btn--stack-mobile{width:100%}
+}
+/* Auth screens */
+.auth{min-height:100vh;display:grid;grid-template-columns:5fr 7fr}
+.auth__brand{background:var(--primary);color:#fff;padding:var(--s8);display:flex;flex-direction:column;justify-content:space-between;gap:var(--s8)}
+.auth__brand p{color:var(--secondary-container)}
+.auth__main{display:grid;place-items:center;padding:var(--s6)}
+.auth__card{width:100%;max-width:440px}
+@media (max-width:1023px){.auth{grid-template-columns:1fr}.auth__brand{padding:var(--s6)}.auth__brand .auth__pitch{display:none}}

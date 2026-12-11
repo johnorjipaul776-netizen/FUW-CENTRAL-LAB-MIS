@@ -1,0 +1,23 @@
+/* Design tokens — source: design-reference/fuw_clmis_design_system.md */
+:root {
+  --primary:#142B4A; --on-primary:#fff; --primary-container:#EBF1FF;
+  --secondary:#203F65; --secondary-container:#D4E3FF;
+  --accent:#3478C8; --teal:#159A91; --teal-container:#E6F6F5; --on-teal-container:#00504B;
+  --bg:#F5F7FA; --surface:#fff; --surface-low:#F8FAFC; --surface-mid:#F1F4F8; --surface-high:#E8EDF3;
+  --text:#202B3C; --text-muted:#5A6577; --text-secondary:#6B7788;
+  --border:#E5EAF0; --border-strong:#CBD5E1;
+  --success:#198754; --success-bg:#E8F5EE; --on-success:#00522F;
+  --warning:#E5A000; --warning-bg:#FFF6E0; --on-warning:#604100;
+  --danger:#D64545;  --danger-bg:#FDECEC;  --on-danger:#8F0D19;
+  --info:#3984D6;    --info-bg:#EBF3FC;    --on-info:#004883;
+  --neutral-bg:#F1F4F8; --on-neutral:#44474E;
+
+  --font:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s6:24px; --s8:32px;
+  --r-sm:4px; --r:8px; --r-md:10px; --r-lg:12px; --r-full:9999px;
+  --sidebar-w:256px; --sidebar-w-collapsed:72px; --header-h:64px; --content-max:1440px;
+  --t-state:120ms ease-out; --t-enter:200ms cubic-bezier(.2,0,0,1);
+  --shadow-pop:0 8px 24px rgba(20,43,74,.14);
+}

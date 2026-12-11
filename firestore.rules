@@ -1,0 +1,304 @@
+rules_version = '2';
+// Profile role and status are authoritative for client reads. Client writes remain denied.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function profilePath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function validProfile(uid) {
+      return exists(profilePath(uid))
+        && get(profilePath(uid)).data.role in [
+          'administrator', 'director', 'coordinator', 'senior_scientist',
+          'scientist', 'technician', 'store_officer', 'finance_officer',
+          'safety_officer', 'researcher', 'student'
+        ]
+        && get(profilePath(uid)).data.status in ['active', 'suspended'];
+    }
+
+    function activeProfile(uid) {
+      return validProfile(uid)
+        && get(profilePath(uid)).data.status == 'active';
+    }
+
+    function administrator() {
+      return signedIn()
+        && activeProfile(request.auth.uid)
+        && get(profilePath(request.auth.uid)).data.role == 'administrator';
+    }
+
+    function oversight() {
+      return signedIn()
+        && activeProfile(request.auth.uid)
+        && get(profilePath(request.auth.uid)).data.role in ['administrator', 'director'];
+    }
+
+    function catalogManager() {
+      return signedIn()
+        && activeProfile(request.auth.uid)
+        && get(profilePath(request.auth.uid)).data.role in ['administrator', 'director', 'coordinator'];
+    }
+
+    function bookingManager() {
+      return signedIn()
+        && activeProfile(request.auth.uid)
+        && get(profilePath(request.auth.uid)).data.role in ['administrator', 'director', 'coordinator'];
+    }
+
+    function bookingReader(data) {
+      return signedIn() && activeProfile(request.auth.uid)
+        && (bookingManager()
+          || data.requesterUid == request.auth.uid
+          || (data.keys().hasAny(['supervisorUid']) && data.supervisorUid == request.auth.uid));
+    }
+
+    function equipmentReader() {
+      return signedIn() && activeProfile(request.auth.uid);
+    }
+
+    function sampleStaff() {
+      return signedIn() && activeProfile(request.auth.uid)
+        && get(profilePath(request.auth.uid)).data.role in [
+          'administrator', 'director', 'coordinator',
+          'senior_scientist', 'scientist', 'technician'
+        ];
+    }
+
+    function sampleReader(data) {
+      return signedIn() && activeProfile(request.auth.uid)
+        && (sampleStaff() || data.submittedByUid == request.auth.uid);
+    }
+    // Owners must have a valid, active current profile. Active administrators may read all profiles.
+    match /users/{uid} {
+      allow read: if signedIn()
+        && ((request.auth.uid == uid && activeProfile(uid)) || administrator());
+      allow write: if false;
+    }
+
+    // Active administrators and directors may read the audit trail. Writes are server-only.
+    match /auditLogs/{id} {
+      allow read: if oversight();
+      allow write: if false;
+    }
+
+    // Active users may read active catalog records. Managers may also inspect inactive records.
+    // Ordinary-user list queries must constrain status == 'active'; rules do not filter results.
+    match /equipmentCategories/{categoryId} {
+      allow read: if signedIn() && activeProfile(request.auth.uid)
+        && (resource.data.status == 'active' || catalogManager());
+      allow write: if false;
+    }
+
+    match /labLocations/{locationId} {
+      allow read: if signedIn() && activeProfile(request.auth.uid)
+        && (resource.data.status == 'active' || catalogManager());
+      allow write: if false;
+    }
+
+    // Equipment details contain operational inventory data only. Financial details
+    // live in a separate collection and remain denied by the default-deny rule.
+    match /equipment/{equipmentId} {
+      allow read: if equipmentReader();
+      allow write: if false;
+    }
+
+    // Equipment mutations and every financial record remain server-only.
+    match /equipmentFinancials/{equipmentId} {
+      allow read, write: if false;
+    }
+
+    // Designation state is readable by active users only while active; admin/director
+    // managers may inspect revoked records. All changes and history are server-owned.
+    match /equipmentSupervisorAssignments/{assignmentId} {
+      allow read: if signedIn() && activeProfile(request.auth.uid)
+        && (resource.data.status == 'active' || oversight());
+      allow write: if false;
+    }
+
+    match /equipmentSupervisorEvents/{eventId} {
+      allow read: if oversight();
+      allow write: if false;
+    }
+
+    match /equipmentBookings/{bookingId} {
+      allow read: if bookingReader(resource.data);
+      allow write: if false;
+    }
+
+    match /equipmentBookingExtensions/{extensionId} {
+      allow read: if bookingReader(resource.data);
+      allow write: if false;
+    }
+
+    match /equipmentBookingEvents/{eventId} {
+      allow read: if bookingReader(resource.data);
+      allow write: if false;
+    }
+
+    // Transaction coordination documents are never client-readable or writable.
+    match /equipmentBookingLocks/{equipmentId} {
+      allow read, write: if false;
+    }
+
+    // Sample records are server-written. Submitters can read only their own records;
+    // authorized laboratory staff can read operational sample records.
+    match /samples/{sampleId} {
+      allow read: if sampleReader(resource.data);
+      allow write: if false;
+    }
+
+    match /sampleEvents/{eventId} {
+      allow read: if signedIn() && activeProfile(request.auth.uid)
+        && (sampleStaff() || resource.data.submittedByUid == request.auth.uid);
+      allow write: if false;
+    }
+    
+// Laboratory test catalogue and result workflow read access.
+// All client-side writes remain denied; mutations use Cloud Functions.
+function labTestManager() {
+  return signedIn() && activeProfile(request.auth.uid)
+    && get(profilePath(request.auth.uid)).data.role in [
+      'administrator', 'director', 'coordinator',
+      'senior_scientist', 'scientist'
+    ];
+}
+
+function labWorkflowReader(data) {
+  return signedIn() && activeProfile(request.auth.uid)
+    && (sampleStaff() || data.submittedByUid == request.auth.uid);
+}
+
+match /labTests/{testId} {
+  allow read: if signedIn() && activeProfile(request.auth.uid)
+    && (resource.data.status == 'active' || labTestManager());
+  allow write: if false;
+}
+
+match /sampleTests/{assignmentId} {
+  allow read: if labWorkflowReader(resource.data);
+  allow write: if false;
+}
+
+match /testResults/{resultId} {
+  allow read: if labWorkflowReader(resource.data);
+  allow write: if false;
+}
+
+match /testEvents/{eventId} {
+  allow read: if labWorkflowReader(resource.data);
+  allow write: if false;
+}
+
+match /resultEvents/{eventId} {
+  allow read: if labWorkflowReader(resource.data);
+  allow write: if false;
+}
+
+// Reagent inventory is readable only by authorized inventory staff.
+// All stock mutations remain server-side through Cloud Functions.
+function inventoryReader() {
+  return signedIn() && activeProfile(request.auth.uid)
+    && get(profilePath(request.auth.uid)).data.role in [
+      'administrator', 'director', 'coordinator', 'store_officer'
+    ];
+}
+
+match /reagents/{reagentId} {
+  allow read: if inventoryReader();
+  allow write: if false;
+}
+
+match /reagentStockBatches/{batchId} {
+  allow read: if inventoryReader();
+  allow write: if false;
+}
+
+match /reagentStockMovements/{movementId} {
+  allow read: if inventoryReader();
+  allow write: if false;
+}
+
+// Safety incident access: reporters see their own records;
+// designated safety managers can inspect all incident records.
+function safetyIncidentManager() {
+  return signedIn() && activeProfile(request.auth.uid)
+    && get(profilePath(request.auth.uid)).data.role in [
+      'administrator', 'director', 'coordinator', 'safety_officer'
+    ];
+}
+
+function safetyIncidentReader(data) {
+  return signedIn() && activeProfile(request.auth.uid)
+    && (safetyIncidentManager()
+      || data.reportedByUid == request.auth.uid);
+}
+
+match /safetyIncidents/{incidentId} {
+  allow read: if safetyIncidentReader(resource.data);
+  allow write: if false;
+}
+
+match /safetyIncidentEvents/{eventId} {
+  allow read: if safetyIncidentReader(resource.data);
+  allow write: if false;
+}
+    // BATCH3_READ_RULES_START
+    function billingReader(data) {
+      return signedIn() && activeProfile(request.auth.uid)
+        && (
+          get(profilePath(request.auth.uid)).data.role in [
+            'administrator', 'director', 'finance_officer'
+          ]
+          || data.clientUid == request.auth.uid
+        );
+    }
+
+    function appointmentManager() {
+      return signedIn() && activeProfile(request.auth.uid)
+        && get(profilePath(request.auth.uid)).data.role in [
+          'administrator', 'director', 'coordinator', 'finance_officer'
+        ];
+    }
+
+    function appointmentReader(data) {
+      return signedIn() && activeProfile(request.auth.uid)
+        && (
+          appointmentManager()
+          || data.requesterUid == request.auth.uid
+        );
+    }
+
+    match /invoices/{invoiceId} {
+      allow read: if billingReader(resource.data);
+      allow write: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read: if billingReader(resource.data);
+      allow write: if false;
+    }
+
+    match /invoiceEvents/{eventId} {
+      allow read: if billingReader(resource.data);
+      allow write: if false;
+    }
+
+    match /appointments/{appointmentId} {
+      allow read: if appointmentReader(resource.data);
+      allow write: if false;
+    }
+
+    match /appointmentEvents/{eventId} {
+      allow read: if appointmentReader(resource.data);
+      allow write: if false;
+    }
+    // BATCH3_READ_RULES_END
+match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

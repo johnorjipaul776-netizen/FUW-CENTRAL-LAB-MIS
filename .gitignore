@@ -1,0 +1,36 @@
+node_modules/
+.env
+.env.*
+*.log
+.firebase/
+firebase-debug.log
+serviceAccount*.json
+*-service-account*.json
+.runtimeconfig.json
+
+# Local deployment and development data
+.vercel/
+*.pem
+*.key
+*.p12
+
+# Backup and temporary copies
+*.bak
+*.bak-*
+*.backup
+*.cleanup-backup
+*~
+
+# Firebase backup files
+firestore.indexes.json.before-safety-index
+
+
+# Historical project snapshot directories
+/batch2-backup-20261210-231355/
+/batch3-backup-20261211-105945/
+/batch3-final-fixes-20261211-114610/
+
+
+# Any remaining backup copies
+*backup*
+

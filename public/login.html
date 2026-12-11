@@ -1,0 +1,26 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/reset.css"><link rel="stylesheet" href="/css/global.css"><link rel="stylesheet" href="/css/layout.css"><link rel="stylesheet" href="/css/components.css"><link rel="stylesheet" href="/css/forms.css"><link rel="stylesheet" href="/css/tables.css"><link rel="stylesheet" href="/css/responsive.css"><title>Sign in — FUW-CLMIS</title></head>
+<body><div class="auth"><aside class="auth__brand">
+  <div class="row" style="gap:12px;flex-wrap:nowrap"><div class="sidebar__logo" id="brand-logo"></div>
+    <div><p class="sidebar__title">FUW CENTRAL LABORATORY</p><p class="sidebar__sub">FUW-CLMIS</p></div></div>
+  <div class="auth__pitch stack"><h1>Central Laboratory Management Information System</h1>
+    <p>Equipment booking, sample tracking, result approval, reagent inventory and billing for the Federal University Wukari Central Laboratory.</p></div>
+  <p class="text-sm">Faculty of Computing · Department of Information Systems · Group 10</p>
+</aside><main class="auth__main"><div class="card auth__card stack" style="padding:32px">
+<header><h2>Sign in</h2><p class="text-sm text-muted">Use the account issued to you by the laboratory administrator.</p></header>
+<div id="msg"></div>
+<form id="form" class="stack" novalidate>
+  <div class="field"><label for="email">Email address</label>
+    <div class="input-wrap"><svg class="icon" viewBox="0 0 24 24"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+    <input class="input" id="email" type="email" autocomplete="username" inputmode="email" required></div></div>
+  <div class="field"><div class="row"><label for="password">Password</label><span class="spacer"></span><a href="/forgot-password.html" class="text-sm" style="color:var(--accent)">Forgot password?</a></div>
+    <div class="input-wrap"><svg class="icon" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    <input class="input" id="password" type="password" autocomplete="current-password" required style="padding-right:40px">
+    <button type="button" class="toggle" id="toggle" aria-label="Show password"></button></div></div>
+  <button class="btn btn--primary btn--block" id="submit" type="submit">Sign in</button>
+</form>
+<p class="text-sm text-muted">Accounts are created by the system administrator. New accounts stay restricted until a role is assigned.</p></div></main></div>
+<script type="module">import {icon} from "/js/components/icons.js"; document.getElementById("brand-logo").innerHTML = icon("flask-conical");</script>
+<script type="module" src="/js/modules/login.js"></script></body></html>

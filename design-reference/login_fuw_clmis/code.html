@@ -1,0 +1,264 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign In — FUW-CLMIS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#142B4A',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#EBF1FF',
+        'on-primary-container': '#021C3A',
+        'secondary': '#203F65',
+        'on-secondary': '#FFFFFF',
+        'secondary-container': '#D4E3FF',
+        'on-secondary-container': '#001C39',
+        'accent-blue': '#3478C8',
+        'scientific-teal': '#159A91',
+        'scientific-teal-container': '#E6F6F5',
+        'on-scientific-teal-container': '#00504B',
+        'background': '#F5F7FA',
+        'surface': '#FFFFFF',
+        'on-surface': '#202B3C',
+        'surface-container-low': '#F8FAFC',
+        'surface-container': '#F1F4F8',
+        'surface-container-high': '#E8EDF3',
+        'on-surface-variant': '#5A6577',
+        'secondary-text': '#6B7788',
+        'outline': '#E5EAF0',
+        'outline-strong': '#CBD5E1',
+        'success': '#198754',
+        'success-container': '#E8F5EE',
+        'on-success-container': '#00522F',
+        'warning': '#E5A000',
+        'warning-container': '#FFF6E0',
+        'on-warning-container': '#604100',
+        'danger': '#D64545',
+        'danger-container': '#FDECEC',
+        'on-danger-container': '#8F0D19',
+        'info': '#3984D6',
+        'info-container': '#EBF3FC',
+        'on-info-container': '#004883',
+        'neutral-badge': '#F1F4F8',
+        'on-neutral-badge': '#44474E',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '24px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-md': ['28px', { lineHeight: '36px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'display-md-mobile': ['24px', { lineHeight: '32px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-lg': ['22px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.4px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-background font-body text-on-surface min-h-[1024px]" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <div class="min-h-[1024px] grid grid-cols-1 lg:grid-cols-12" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Left Institutional Identity Panel -->
+    <aside class="lg:col-span-5 bg-primary text-on-primary p-gutter-lg sm:p-gutter-xl flex flex-col justify-between gap-gutter-xl">
+      <div class="flex items-center gap-gutter-md">
+        <div class="w-11 h-11 rounded bg-secondary border border-outline/20 flex items-center justify-center shrink-0" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M9 3H15M10 3V8.4L5.2 16.4C4.6 17.4 5.3 18.7 6.5 18.7H17.5C18.7 18.7 19.4 17.4 18.8 16.4L14 8.4V3" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path>
+            <path d="M7.5 14H16.5" stroke="#159A91" stroke-width="1.75" stroke-linecap="round"></path>
+            <circle cx="12" cy="16" r="1" fill="#159A91"></circle>
+          </svg>
+        </div>
+        <div>
+          <p data-design-text-token="title-md" class="font-title text-title-md text-on-primary tracking-tight">FUW CENTRAL LABORATORY</p>
+          <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-secondary-container">FUW-CLMIS • v2.4</p>
+        </div>
+      </div>
+
+      <div class="max-w-md flex flex-col gap-gutter-lg">
+        <div class="inline-flex items-center gap-gutter-sm px-3 py-1 rounded-full bg-secondary w-fit">
+          <span class="w-2 h-2 rounded-full bg-scientific-teal" aria-hidden="true"></span>
+          <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-secondary">FEDERAL UNIVERSITY WUKARI</span>
+        </div>
+
+        <h1 data-design-text-token="display-md" class="font-display text-display-md text-on-primary text-balance">
+          Central Laboratory Management Information System
+        </h1>
+
+        <p data-design-text-token="body-md" class="font-body text-body-md text-secondary-container text-pretty">
+          Unified institutional platform for equipment scheduling, sample chain-of-custody tracking, test result approvals, reagent inventory, and laboratory billing.
+        </p>
+
+        <div class="grid grid-cols-1 gap-gutter-sm pt-gutter-md border-t border-secondary">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[18px] text-scientific-teal shrink-0" aria-hidden="true">verified_user</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-secondary-container">Role-based access across 11 laboratory &amp; academic roles</span>
+          </div>
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[18px] text-scientific-teal shrink-0" aria-hidden="true">qr_code_scanner</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-secondary-container">End-to-end specimen traceability and audit logging</span>
+          </div>
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[18px] text-scientific-teal shrink-0" aria-hidden="true">event_available</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-secondary-container">Conflict-checked analytical instrument reservations</span>
+          </div>
+        </div>
+      </div>
+
+      <footer class="flex flex-wrap items-center justify-between gap-gutter-sm pt-gutter-lg border-t border-secondary text-secondary-container">
+        <span data-design-text-token="label-md" class="font-label text-label-md">Faculty of Computing • Dept. of Information Systems</span>
+        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm">INS 204</span>
+      </footer>
+    </aside>
+
+    <!-- Right Authentication Form Panel -->
+    <main class="lg:col-span-7 flex items-center justify-center p-gutter-md sm:p-gutter-xl bg-background">
+      <div class="w-full max-w-[440px] bg-surface border border-outline rounded-lg p-gutter-lg sm:p-gutter-xl flex flex-col gap-gutter-lg">
+        <header class="flex flex-col gap-gutter-xs">
+          <h2 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-on-surface">Sign in to FUW-CLMIS</h2>
+          <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">
+            Enter your institutional credentials to access your assigned laboratory workspace.
+          </p>
+        </header>
+
+        <!-- Error Banner (toggleable demo state) -->
+        <div id="login-error-banner" class="hidden rounded border border-danger bg-danger-container p-gutter-md flex items-start gap-gutter-sm" role="alert">
+          <span class="material-symbols-outlined text-[18px] text-danger shrink-0 mt-0.5" aria-hidden="true">error</span>
+          <div class="flex flex-col gap-0.5">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-on-danger-container">Authentication failed</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-danger-container">Verify your FUW email address and password, then try again.</span>
+          </div>
+        </div>
+
+        <form id="login-form" class="flex flex-col gap-gutter-md" novalidate>
+          <!-- Email Input -->
+          <label data-component-id="input-field-icon" data-component-type="input-field" data-component-variant="with-icon" class="flex flex-col gap-gutter-xs">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Institutional Email</span>
+            <div class="relative flex items-center">
+              <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">mail</span>
+              <input id="email-input" type="email" value="a.danjuma@fuwukari.edu.ng" placeholder="name@fuwukari.edu.ng" inputmode="email" required class="h-10 w-full rounded border border-outline-strong bg-surface pl-9 pr-gutter-sm font-body text-body-md text-on-surface placeholder:text-on-surface-variant focus:border-accent-blue focus:ring-1 focus:ring-accent-blue focus:outline-none">
+            </div>
+            <span id="email-error" class="hidden font-body text-body-sm text-danger">Enter a valid institutional email address.</span>
+          </label>
+
+          <!-- Password Input with Visibility Toggle -->
+          <div class="flex flex-col gap-gutter-xs">
+            <div class="flex items-center justify-between">
+              <label for="password-input" data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Password</label>
+              <a href="#" data-design-text-token="label-md" class="font-label text-label-md text-accent-blue hover:underline">Forgot password?</a>
+            </div>
+            <div class="relative flex items-center">
+              <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">lock</span>
+              <input id="password-input" type="password" value="••••••••••••" autocomplete="current-password" required class="h-10 w-full rounded border border-outline-strong bg-surface pl-9 pr-10 font-body text-body-md text-on-surface placeholder:text-on-surface-variant focus:border-accent-blue focus:ring-1 focus:ring-accent-blue focus:outline-none">
+              <button id="toggle-password" type="button" aria-label="Show password" class="absolute right-2.5 inline-flex items-center justify-center w-7 h-7 rounded text-on-surface-variant hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-blue">
+                <span id="toggle-password-icon" class="material-symbols-outlined text-[18px]" aria-hidden="true">visibility</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Remember Me -->
+          <div class="flex items-center justify-between pt-gutter-xs">
+            <label class="inline-flex items-center gap-gutter-sm cursor-pointer">
+              <input type="checkbox" checked class="w-4 h-4 rounded-sm border-outline-strong text-primary focus:ring-accent-blue">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Keep me signed in on this workstation</span>
+            </label>
+          </div>
+
+          <!-- Primary Sign-In Button -->
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="submit" class="mt-gutter-xs inline-flex items-center justify-center gap-gutter-sm h-10 w-full rounded bg-primary text-on-primary hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-blue focus-visible:ring-offset-2 transition-colors duration-state-change ease-state-change">
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Sign In to Workspace</span>
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_forward</span>
+          </button>
+        </form>
+
+        <div class="pt-gutter-md border-t border-outline flex flex-col gap-gutter-xs">
+          <div class="flex items-center justify-between gap-gutter-sm">
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Need an account or role update?</span>
+            <button id="preview-error-btn" type="button" data-design-text-token="label-md" class="font-label text-label-md text-accent-blue hover:underline shrink-0">Test error state</button>
+          </div>
+          <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">
+            Contact the Central Laboratory Systems Administrator for institutional onboarding.
+          </p>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      var toggleBtn = document.getElementById('toggle-password');
+      var passwordInput = document.getElementById('password-input');
+      var toggleIcon = document.getElementById('toggle-password-icon');
+      if (toggleBtn && passwordInput && toggleIcon) {
+        toggleBtn.addEventListener('click', function () {
+          var isPassword = passwordInput.type === 'password';
+          passwordInput.type = isPassword ? 'text' : 'password';
+          toggleIcon.textContent = isPassword ? 'visibility_off' : 'visibility';
+          toggleBtn.setAttribute('aria-label', isPassword ? 'Hide password' : 'Show password');
+        });
+      }
+
+      var previewBtn = document.getElementById('preview-error-btn');
+      var errorBanner = document.getElementById('login-error-banner');
+      if (previewBtn && errorBanner) {
+        previewBtn.addEventListener('click', function () {
+          errorBanner.classList.toggle('hidden');
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

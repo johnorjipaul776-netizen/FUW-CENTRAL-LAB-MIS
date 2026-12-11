@@ -1,0 +1,13 @@
+{
+  "name": "fuw-clmis-functions",
+  "private": true,
+  "engines": {
+    "node": "22"
+  },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "14.6.0",
+    "firebase-functions": "7.4.0",
+    "unicode-case-folding": "2.1.0"
+  }
+}

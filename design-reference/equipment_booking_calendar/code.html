@@ -1,0 +1,587 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Equipment Booking Calendar — FUW-CLMIS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#142B4A',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#EBF1FF',
+        'on-primary-container': '#021C3A',
+        'secondary': '#203F65',
+        'on-secondary': '#FFFFFF',
+        'secondary-container': '#D4E3FF',
+        'on-secondary-container': '#001C39',
+        'accent-blue': '#3478C8',
+        'scientific-teal': '#159A91',
+        'scientific-teal-container': '#E6F6F5',
+        'on-scientific-teal-container': '#00504B',
+        'background': '#F5F7FA',
+        'surface': '#FFFFFF',
+        'on-surface': '#202B3C',
+        'surface-container-low': '#F8FAFC',
+        'surface-container': '#F1F4F8',
+        'surface-container-high': '#E8EDF3',
+        'on-surface-variant': '#5A6577',
+        'secondary-text': '#6B7788',
+        'outline': '#E5EAF0',
+        'outline-strong': '#CBD5E1',
+        'success': '#198754',
+        'success-container': '#E8F5EE',
+        'on-success-container': '#00522F',
+        'warning': '#E5A000',
+        'warning-container': '#FFF6E0',
+        'on-warning-container': '#604100',
+        'danger': '#D64545',
+        'danger-container': '#FDECEC',
+        'on-danger-container': '#8F0D19',
+        'info': '#3984D6',
+        'info-container': '#EBF3FC',
+        'on-info-container': '#004883',
+        'neutral-badge': '#F1F4F8',
+        'on-neutral-badge': '#44474E',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '24px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-md': ['28px', { lineHeight: '36px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'display-md-mobile': ['24px', { lineHeight: '32px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-lg': ['22px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.4px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-background font-body text-on-surface min-h-[1024px]" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <div class="min-h-[1024px] flex bg-background" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <div id="mobile-nav-backdrop" class="hidden fixed inset-0 bg-on-surface/40 z-30 lg:hidden"></div>
+
+    <!-- Persistent Left Sidebar (Shell Parity) -->
+    <aside id="app-sidebar" class="hidden lg:flex flex-col w-[256px] shrink-0 min-h-[1024px] bg-primary text-on-primary border-r border-secondary z-40" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div class="h-16 px-gutter-md flex items-center justify-between border-b border-secondary">
+        <div class="flex items-center gap-gutter-sm min-w-0">
+          <div class="w-9 h-9 rounded bg-secondary flex items-center justify-center shrink-0" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M9 3H15M10 3V8.4L5.2 16.4C4.6 17.4 5.3 18.7 6.5 18.7H17.5C18.7 18.7 19.4 17.4 18.8 16.4L14 8.4V3" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path>
+              <path d="M7.5 14H16.5" stroke="#159A91" stroke-width="1.75" stroke-linecap="round"></path>
+            </svg>
+          </div>
+          <div class="min-w-0 sidebar-label">
+            <p data-design-text-token="label-lg" class="font-label text-label-lg text-on-primary truncate">FUW CENTRAL LAB</p>
+            <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-secondary-container">CLMIS</p>
+          </div>
+        </div>
+        <button id="collapse-sidebar-btn" type="button" aria-label="Collapse sidebar" title="Collapse sidebar" class="hidden lg:flex w-7 h-7 rounded text-secondary-container hover:bg-secondary hover:text-on-primary items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">dock_to_right</span>
+        </button>
+        <button id="close-mobile-nav" type="button" aria-label="Close navigation menu" class="lg:hidden w-7 h-7 rounded text-secondary-container hover:bg-secondary hover:text-on-primary flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+        </button>
+      </div>
+
+      <nav aria-label="Primary Navigation" class="flex-1 overflow-y-auto px-gutter-sm py-gutter-md flex flex-col gap-gutter-md">
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">Overview</span>
+          <a href="#" title="Dashboard" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">dashboard</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Dashboard</span>
+          </a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">Laboratory Operations</span>
+          <a href="#" title="Equipment" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">biotech</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Equipment</span>
+          </a>
+          <a href="#" aria-current="page" title="Equipment Bookings" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded bg-secondary text-on-primary border-l-2 border-scientific-teal">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">calendar_month</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Equipment Bookings</span>
+          </a>
+          <a href="#" title="Samples" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">science</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Samples</span>
+          </a>
+          <a href="#" title="Test Management" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">fact_check</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Test Management</span>
+          </a>
+          <a href="#" title="Results &amp; Approvals" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">task_alt</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Results &amp; Approvals</span>
+          </a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">Resources</span>
+          <a href="#" title="Reagent Inventory" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">inventory_2</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Reagent Inventory</span>
+          </a>
+          <a href="#" title="Calibration" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">tune</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Calibration</span>
+          </a>
+          <a href="#" title="Maintenance" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">build</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Maintenance</span>
+          </a>
+          <a href="#" title="Safety Incidents" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">health_and_safety</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Safety Incidents</span>
+          </a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">Administration</span>
+          <a href="#" title="Clients &amp; Researchers" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">groups</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Clients &amp; Researchers</span>
+          </a>
+          <a href="#" title="Appointments" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">event</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Appointments</span>
+          </a>
+          <a href="#" title="Billing &amp; Payments" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">receipt_long</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Billing &amp; Payments</span>
+          </a>
+          <a href="#" title="Reports" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">analytics</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Reports</span>
+          </a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">System</span>
+          <a href="#" title="User Management" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">manage_accounts</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">User Management</span>
+          </a>
+          <a href="#" title="Audit Logs" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">history</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Audit Logs</span>
+          </a>
+          <a href="#" title="Settings" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">settings</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Settings</span>
+          </a>
+        </div>
+      </nav>
+    </aside>
+
+    <!-- Main Application Column -->
+    <div class="flex-1 flex flex-col min-w-0">
+      <!-- Top Navigation Bar (Shell Parity) -->
+      <header class="h-16 bg-surface border-b border-outline px-gutter-md lg:px-gutter-lg flex items-center justify-between gap-gutter-md sticky top-0 z-20">
+        <div class="flex items-center gap-gutter-md min-w-0">
+          <button id="open-mobile-nav" type="button" aria-label="Open navigation menu" class="lg:hidden w-9 h-9 rounded border border-outline flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">menu</span>
+          </button>
+          <nav aria-label="Breadcrumb" class="flex items-center gap-gutter-xs min-w-0">
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Laboratory Operations</span>
+            <span class="material-symbols-outlined text-[16px] text-on-surface-variant" aria-hidden="true">chevron_right</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface truncate">Equipment Booking Calendar</span>
+          </nav>
+        </div>
+
+        <div class="flex items-center gap-gutter-md">
+          <div class="hidden md:flex relative items-center w-64">
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">search</span>
+            <input type="search" placeholder="Search samples, equipment, IDs..." class="h-9 w-full rounded border border-outline bg-surface-container-low pl-9 pr-gutter-sm font-body text-body-sm text-on-surface placeholder:text-on-surface-variant focus:bg-surface focus:border-accent-blue focus:ring-1 focus:ring-accent-blue focus:outline-none">
+          </div>
+          <button type="button" aria-label="Notifications (4 unread)" class="relative w-9 h-9 rounded border border-outline bg-surface hover:bg-surface-container-low flex items-center justify-center text-on-surface-variant">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">notifications</span>
+            <span class="w-2 h-2 rounded-full bg-danger absolute top-1.5 right-1.5"></span>
+          </button>
+          <div class="flex items-center gap-gutter-sm pl-gutter-sm border-l border-outline">
+            <button type="button" class="flex items-center gap-gutter-sm rounded px-1.5 py-1 hover:bg-surface-container-low">
+              <div class="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+                <span data-design-text-token="label-md" class="font-label text-label-md">IB</span>
+              </div>
+              <div class="hidden sm:flex flex-col text-left">
+                <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Ibrahim Bello</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant">Administrator</span>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-on-surface-variant hidden sm:inline-block" aria-hidden="true">expand_more</span>
+            </button>
+            <button type="button" aria-label="Sign out" title="Logout" class="w-8 h-8 rounded text-on-surface-variant hover:bg-surface-container-low hover:text-danger flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">logout</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Main Workspace Content -->
+      <main class="flex-1 p-gutter-md lg:p-gutter-lg max-w-[1440px] w-full mx-auto flex flex-col gap-gutter-md">
+        <!-- Page Header & Controls -->
+        <section class="flex flex-wrap items-center justify-between gap-gutter-md">
+          <div>
+            <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-on-surface">Equipment Booking Calendar</h1>
+            <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Schedule analytical instruments, inspect maintenance windows, and resolve time-slot conflicts.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-gutter-sm">
+            <select aria-label="Select Equipment" class="h-10 rounded border border-outline-strong bg-surface px-3 font-body text-body-sm text-on-surface focus:border-accent-blue focus:ring-1 focus:ring-accent-blue">
+              <option>FUW-EQP-001 • UV-Visible Spectrophotometer</option>
+              <option>FUW-EQP-002 • Atomic Absorption Spectrophotometer</option>
+              <option>FUW-EQP-004 • Digital Microscope</option>
+              <option>FUW-EQP-006 • Autoclave Sterilizer</option>
+            </select>
+            <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center gap-1.5 h-10 px-4 rounded bg-primary text-on-primary hover:bg-secondary">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">New Booking</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Calendar Toolbar, Availability Filters & Legend -->
+        <section class="bg-surface border border-outline rounded-lg p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+          <div class="flex items-center gap-gutter-sm">
+            <button type="button" class="h-8 px-3 rounded border border-outline-strong bg-surface text-on-surface hover:bg-surface-container-low font-label text-label-md">Today</button>
+            <div class="flex items-center">
+              <button type="button" aria-label="Previous week" class="w-8 h-8 rounded-l border border-outline-strong bg-surface hover:bg-surface-container-low flex items-center justify-center text-on-surface-variant">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">chevron_left</span>
+              </button>
+              <button type="button" aria-label="Next week" class="w-8 h-8 rounded-r border-y border-r border-outline-strong bg-surface hover:bg-surface-container-low flex items-center justify-center text-on-surface-variant">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">chevron_right</span>
+              </button>
+            </div>
+            <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface ml-1">23 – 27 November 2026</span>
+          </div>
+
+          <!-- Status Legend -->
+          <div class="flex flex-wrap items-center gap-gutter-md">
+            <span class="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-variant"><span class="w-2.5 h-2.5 rounded-sm bg-success"></span>Confirmed</span>
+            <span class="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-variant"><span class="w-2.5 h-2.5 rounded-sm bg-warning"></span>Pending</span>
+            <span class="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-variant"><span class="w-2.5 h-2.5 rounded-sm bg-danger"></span>Maintenance</span>
+            <span class="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-variant"><span class="w-2.5 h-2.5 rounded-sm bg-secondary-text"></span>Cancelled</span>
+          </div>
+
+          <!-- View Switcher -->
+          <div class="inline-flex rounded border border-outline-strong overflow-hidden" role="group" aria-label="Calendar view">
+            <button type="button" class="px-3 h-8 bg-surface text-on-surface-variant hover:bg-surface-container-low font-label text-label-md">Month</button>
+            <button type="button" class="px-3 h-8 bg-primary text-on-primary font-label text-label-md border-x border-outline-strong">Week</button>
+            <button type="button" class="px-3 h-8 bg-surface text-on-surface-variant hover:bg-surface-container-low font-label text-label-md">Day</button>
+          </div>
+        </section>
+
+        <!-- Split Workspace: Weekly Time-Slot Grid (8 cols) + Booking Request / Conflict Side Panel (4 cols) -->
+        <section class="grid grid-cols-1 xl:grid-cols-12 gap-gutter-md items-start">
+          <!-- Weekly Calendar Grid -->
+          <div class="xl:col-span-8 bg-surface border border-outline rounded-lg overflow-x-auto">
+            <div class="min-w-[600px]">
+              <div class="grid grid-cols-6 border-b border-outline bg-surface-container-low">
+                <div class="p-3 border-r border-outline font-label text-label-sm text-on-surface-variant">WAT</div>
+                <div class="p-3 border-r border-outline text-center">
+                  <span data-design-text-token="label-sm" class="block font-label text-label-sm text-on-surface-variant">MON</span>
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface tabular-nums">23</span>
+                </div>
+                <div class="p-3 border-r border-outline text-center">
+                  <span data-design-text-token="label-sm" class="block font-label text-label-sm text-on-surface-variant">TUE</span>
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface tabular-nums">24</span>
+                </div>
+                <div class="p-3 border-r border-outline text-center bg-primary-container/50">
+                  <span data-design-text-token="label-sm" class="block font-label text-label-sm text-primary">WED</span>
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-primary tabular-nums">25</span>
+                </div>
+                <div class="p-3 border-r border-outline text-center">
+                  <span data-design-text-token="label-sm" class="block font-label text-label-sm text-on-surface-variant">THU</span>
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface tabular-nums">26</span>
+                </div>
+                <div class="p-3 text-center">
+                  <span data-design-text-token="label-sm" class="block font-label text-label-sm text-on-surface-variant">FRI</span>
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface tabular-nums">27</span>
+                </div>
+              </div>
+
+              <!-- Time Slots Rows -->
+              <div class="divide-y divide-outline">
+                <!-- 08:00 - 10:00 -->
+                <div class="grid grid-cols-6 min-h-[84px]">
+                  <div class="p-3 border-r border-outline font-mono text-mono-sm text-on-surface-variant tabular-nums">08:00</div>
+                  <div class="p-1.5 border-r border-outline">
+                    <div class="h-full rounded bg-success-container border border-success/30 p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-success-container">A. Danjuma</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-success-container">08:00–10:00</span>
+                    </div>
+                  </div>
+                  <div class="p-1.5 border-r border-outline"></div>
+                  <div class="p-1.5 border-r border-outline bg-primary-container/20">
+                    <div class="h-full rounded bg-success-container border border-success/30 p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-success-container">C. Okafor</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-success-container">08:30–10:00</span>
+                    </div>
+                  </div>
+                  <div class="p-1.5 border-r border-outline"></div>
+                  <div class="p-1.5">
+                    <div class="h-full rounded bg-danger-container border border-danger/30 p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-danger-container">Calibration</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-danger-container">08:00–10:00</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 10:00 - 12:00 -->
+                <div class="grid grid-cols-6 min-h-[84px]">
+                  <div class="p-3 border-r border-outline font-mono text-mono-sm text-on-surface-variant tabular-nums">10:00</div>
+                  <div class="p-1.5 border-r border-outline"></div>
+                  <div class="p-1.5 border-r border-outline">
+                    <div class="h-full rounded bg-warning-container border border-warning/30 p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-warning-container">F. Usman</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-warning-container">10:00–12:00</span>
+                    </div>
+                  </div>
+                  <div class="p-1.5 border-r border-outline bg-primary-container/20">
+                    <div class="h-full rounded bg-success-container border-2 border-danger p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-success-container">T. Adeyemi</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-danger-container">Conflict 10:00</span>
+                    </div>
+                  </div>
+                  <div class="p-1.5 border-r border-outline">
+                    <div class="h-full rounded bg-success-container border border-success/30 p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-success-container">E. Nwosu</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-success-container">10:00–11:30</span>
+                    </div>
+                  </div>
+                  <div class="p-1.5"></div>
+                </div>
+
+                <!-- 12:00 - 14:00 -->
+                <div class="grid grid-cols-6 min-h-[84px]">
+                  <div class="p-3 border-r border-outline font-mono text-mono-sm text-on-surface-variant tabular-nums">12:00</div>
+                  <div class="p-1.5 border-r border-outline">
+                    <div class="h-full rounded bg-neutral-badge border border-outline-strong p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-neutral-badge line-through">Cancelled</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant">12:00–13:00</span>
+                    </div>
+                  </div>
+                  <div class="p-1.5 border-r border-outline"></div>
+                  <div class="p-1.5 border-r border-outline bg-primary-container/20"></div>
+                  <div class="p-1.5 border-r border-outline">
+                    <div class="h-full rounded bg-warning-container border border-warning/30 p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-warning-container">M. Danladi</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-warning-container">13:00–14:00</span>
+                    </div>
+                  </div>
+                  <div class="p-1.5"></div>
+                </div>
+
+                <!-- 14:00 - 16:00 -->
+                <div class="grid grid-cols-6 min-h-[84px]">
+                  <div class="p-3 border-r border-outline font-mono text-mono-sm text-on-surface-variant tabular-nums">14:00</div>
+                  <div class="p-1.5 border-r border-outline"></div>
+                  <div class="p-1.5 border-r border-outline">
+                    <div class="h-full rounded bg-success-container border border-success/30 p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-success-container">G. Yakubu</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-success-container">14:00–16:00</span>
+                    </div>
+                  </div>
+                  <div class="p-1.5 border-r border-outline bg-primary-container/20"></div>
+                  <div class="p-1.5 border-r border-outline"></div>
+                  <div class="p-1.5">
+                    <div class="h-full rounded bg-success-container border border-success/30 p-2 flex flex-col justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-success-container">A. Danjuma</span>
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-success-container">14:00–15:30</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Booking Request & Conflict Warning Side Panel -->
+          <aside class="xl:col-span-4 bg-surface border border-outline rounded-lg p-gutter-md flex flex-col gap-gutter-md">
+            <header class="flex items-center justify-between pb-gutter-sm border-b border-outline">
+              <div>
+                <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Booking Request</h2>
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant">FUW-EQP-001</span>
+              </div>
+              <span id="booking-status-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-danger-container text-on-danger-container font-label text-label-sm">Conflict Detected</span>
+            </header>
+
+            <!-- Conflict Warning Banner -->
+            <div id="conflict-banner" class="rounded border border-danger bg-danger-container p-gutter-sm flex items-start gap-gutter-sm" role="alert">
+              <span class="material-symbols-outlined text-[18px] text-danger shrink-0 mt-0.5" aria-hidden="true">event_busy</span>
+              <div class="flex flex-col gap-1">
+                <span data-design-text-token="label-md" class="font-label text-label-md text-on-danger-container">Overlapping reservation</span>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-danger-container text-balance">
+                  10:00–11:30 on Wed, 25 Nov overlaps with T. Adeyemi&#39;s confirmed booking. Select an alternative slot below.
+                </p>
+              </div>
+            </div>
+
+            <!-- Alternative Available Slots -->
+            <div class="flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Available Alternative Slots (25 Nov)</span>
+              <div class="flex flex-wrap gap-gutter-xs">
+                <button type="button" data-slot-start="12:00" data-slot-end="13:30" class="alt-slot-btn px-2.5 py-1.5 rounded border border-scientific-teal bg-scientific-teal-container text-on-scientific-teal-container font-mono text-mono-sm hover:opacity-90">12:00 – 13:30</button>
+                <button type="button" data-slot-start="14:00" data-slot-end="15:30" class="alt-slot-btn px-2.5 py-1.5 rounded border border-outline-strong bg-surface text-on-surface font-mono text-mono-sm hover:border-accent-blue">14:00 – 15:30</button>
+                <button type="button" data-slot-start="15:30" data-slot-end="17:00" class="alt-slot-btn px-2.5 py-1.5 rounded border border-outline-strong bg-surface text-on-surface font-mono text-mono-sm hover:border-accent-blue">15:30 – 17:00</button>
+              </div>
+            </div>
+
+            <!-- Booking Form Fields -->
+            <form class="flex flex-col gap-gutter-sm pt-gutter-sm border-t border-outline">
+              <div class="grid grid-cols-2 gap-gutter-sm">
+                <label class="flex flex-col gap-1">
+                  <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Applicant</span>
+                  <input type="text" value="Chinedu Okafor" class="h-9 rounded border border-outline-strong bg-surface px-3 font-body text-body-sm text-on-surface">
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Department</span>
+                  <input type="text" value="Chemical Sciences" class="h-9 rounded border border-outline-strong bg-surface px-3 font-body text-body-sm text-on-surface">
+                </label>
+              </div>
+              <div class="grid grid-cols-2 gap-gutter-sm">
+                <label class="flex flex-col gap-1">
+                  <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Start Time</span>
+                  <input id="booking-start" type="time" value="10:00" aria-invalid="true" class="h-9 rounded border border-danger bg-surface px-2.5 font-mono text-mono-sm text-on-surface">
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">End Time</span>
+                  <input id="booking-end" type="time" value="11:30" aria-invalid="true" class="h-9 rounded border border-danger bg-surface px-2.5 font-mono text-mono-sm text-on-surface">
+                </label>
+              </div>
+              <label class="flex flex-col gap-1">
+                <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Priority</span>
+                <select class="h-9 rounded border border-outline-strong bg-surface px-2.5 font-body text-body-sm text-on-surface">
+                  <option>Routine Analysis</option>
+                  <option>Urgent Research Deadline</option>
+                </select>
+              </label>
+              <label class="flex flex-col gap-1">
+                <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Purpose of Analysis</span>
+                <textarea rows="2" class="rounded border border-outline-strong bg-surface p-2.5 font-body text-body-sm text-on-surface">UV absorbance scan for River Benue nitrate assay (FUW-S-2026-0042).</textarea>
+              </label>
+
+              <button id="confirm-booking-btn" data-component-id="button-primary-disabled" data-component-type="button" data-component-variant="primary" type="button" disabled class="mt-gutter-xs inline-flex items-center justify-center h-10 w-full rounded bg-surface-container text-on-surface-variant border border-outline cursor-not-allowed">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Resolve Conflict to Confirm</span>
+              </button>
+            </form>
+          </aside>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var sidebar = document.getElementById('app-sidebar');
+      var collapseBtn = document.getElementById('collapse-sidebar-btn');
+      var openMobileBtn = document.getElementById('open-mobile-nav');
+      var closeMobileBtn = document.getElementById('close-mobile-nav');
+      var backdrop = document.getElementById('mobile-nav-backdrop');
+
+      if (collapseBtn && sidebar) {
+        collapseBtn.addEventListener('click', function () {
+          var collapsed = sidebar.classList.toggle('w-[72px]');
+          sidebar.classList.toggle('w-[256px]', !collapsed);
+          var labels = sidebar.querySelectorAll('.sidebar-label');
+          for (var i = 0; i < labels.length; i++) {
+            labels[i].classList.toggle('hidden', collapsed);
+          }
+        });
+      }
+
+      function setMobileNav(open) {
+        if (!sidebar || !backdrop) return;
+        sidebar.classList.toggle('hidden', !open);
+        sidebar.classList.toggle('fixed', open);
+        sidebar.classList.toggle('inset-y-0', open);
+        sidebar.classList.toggle('left-0', open);
+        backdrop.classList.toggle('hidden', !open);
+      }
+
+      if (openMobileBtn) openMobileBtn.addEventListener('click', function () { setMobileNav(true); });
+      if (closeMobileBtn) closeMobileBtn.addEventListener('click', function () { setMobileNav(false); });
+      if (backdrop) backdrop.addEventListener('click', function () { setMobileNav(false); });
+
+      var slotBtns = document.querySelectorAll('.alt-slot-btn');
+      var startInput = document.getElementById('booking-start');
+      var endInput = document.getElementById('booking-end');
+      var conflictBanner = document.getElementById('conflict-banner');
+      var badge = document.getElementById('booking-status-badge');
+      var confirmBtn = document.getElementById('confirm-booking-btn');
+
+      for (var j = 0; j < slotBtns.length; j++) {
+        slotBtns[j].addEventListener('click', function () {
+          if (startInput) {
+            startInput.value = this.getAttribute('data-slot-start');
+            startInput.classList.remove('border-danger');
+            startInput.classList.add('border-outline-strong');
+          }
+          if (endInput) {
+            endInput.value = this.getAttribute('data-slot-end');
+            endInput.classList.remove('border-danger');
+            endInput.classList.add('border-outline-strong');
+          }
+          if (conflictBanner) conflictBanner.classList.add('hidden');
+          if (badge) {
+            badge.textContent = 'Slot Available';
+            badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm';
+          }
+          if (confirmBtn) {
+            confirmBtn.disabled = false;
+            confirmBtn.className = 'mt-gutter-xs inline-flex items-center justify-center h-10 w-full rounded bg-primary text-on-primary hover:bg-secondary transition-colors duration-state-change';
+            confirmBtn.querySelector('span').textContent = 'Confirm Booking Request';
+          }
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

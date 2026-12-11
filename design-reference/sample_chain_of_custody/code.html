@@ -1,0 +1,545 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sample Chain-of-Custody — FUW-CLMIS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#142B4A',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#EBF1FF',
+        'on-primary-container': '#021C3A',
+        'secondary': '#203F65',
+        'on-secondary': '#FFFFFF',
+        'secondary-container': '#D4E3FF',
+        'on-secondary-container': '#001C39',
+        'accent-blue': '#3478C8',
+        'scientific-teal': '#159A91',
+        'scientific-teal-container': '#E6F6F5',
+        'on-scientific-teal-container': '#00504B',
+        'background': '#F5F7FA',
+        'surface': '#FFFFFF',
+        'on-surface': '#202B3C',
+        'surface-container-low': '#F8FAFC',
+        'surface-container': '#F1F4F8',
+        'surface-container-high': '#E8EDF3',
+        'on-surface-variant': '#5A6577',
+        'secondary-text': '#6B7788',
+        'outline': '#E5EAF0',
+        'outline-strong': '#CBD5E1',
+        'success': '#198754',
+        'success-container': '#E8F5EE',
+        'on-success-container': '#00522F',
+        'warning': '#E5A000',
+        'warning-container': '#FFF6E0',
+        'on-warning-container': '#604100',
+        'danger': '#D64545',
+        'danger-container': '#FDECEC',
+        'on-danger-container': '#8F0D19',
+        'info': '#3984D6',
+        'info-container': '#EBF3FC',
+        'on-info-container': '#004883',
+        'neutral-badge': '#F1F4F8',
+        'on-neutral-badge': '#44474E',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '24px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-md': ['28px', { lineHeight: '36px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'display-md-mobile': ['24px', { lineHeight: '32px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-lg': ['22px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.4px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-background font-body text-on-surface min-h-[1024px]" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <div class="min-h-[1024px] flex bg-background" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <div id="mobile-nav-backdrop" class="hidden fixed inset-0 bg-on-surface/40 z-30 lg:hidden"></div>
+
+    <!-- Persistent Left Sidebar (Shell Parity) -->
+    <aside id="app-sidebar" class="hidden lg:flex flex-col w-[256px] shrink-0 min-h-[1024px] bg-primary text-on-primary border-r border-secondary z-40" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div class="h-16 px-gutter-md flex items-center justify-between border-b border-secondary">
+        <div class="flex items-center gap-gutter-sm min-w-0">
+          <div class="w-9 h-9 rounded bg-secondary flex items-center justify-center shrink-0" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M9 3H15M10 3V8.4L5.2 16.4C4.6 17.4 5.3 18.7 6.5 18.7H17.5C18.7 18.7 19.4 17.4 18.8 16.4L14 8.4V3" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path>
+              <path d="M7.5 14H16.5" stroke="#159A91" stroke-width="1.75" stroke-linecap="round"></path>
+            </svg>
+          </div>
+          <div class="min-w-0 sidebar-label">
+            <p data-design-text-token="label-lg" class="font-label text-label-lg text-on-primary truncate">FUW CENTRAL LAB</p>
+            <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-secondary-container">CLMIS</p>
+          </div>
+        </div>
+        <button id="collapse-sidebar-btn" type="button" aria-label="Collapse sidebar" title="Collapse sidebar" class="hidden lg:flex w-7 h-7 rounded text-secondary-container hover:bg-secondary hover:text-on-primary items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">dock_to_right</span>
+        </button>
+        <button id="close-mobile-nav" type="button" aria-label="Close navigation menu" class="lg:hidden w-7 h-7 rounded text-secondary-container hover:bg-secondary hover:text-on-primary flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+        </button>
+      </div>
+
+      <nav aria-label="Primary Navigation" class="flex-1 overflow-y-auto px-gutter-sm py-gutter-md flex flex-col gap-gutter-md">
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">Overview</span>
+          <a href="#" title="Dashboard" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">dashboard</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Dashboard</span>
+          </a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">Laboratory Operations</span>
+          <a href="#" title="Equipment" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">biotech</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Equipment</span>
+          </a>
+          <a href="#" title="Equipment Bookings" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">calendar_month</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Equipment Bookings</span>
+          </a>
+          <a href="#" aria-current="page" title="Samples" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded bg-secondary text-on-primary border-l-2 border-scientific-teal">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">science</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Samples</span>
+          </a>
+          <a href="#" title="Test Management" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">fact_check</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Test Management</span>
+          </a>
+          <a href="#" title="Results &amp; Approvals" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">task_alt</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Results &amp; Approvals</span>
+          </a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">Resources</span>
+          <a href="#" title="Reagent Inventory" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">inventory_2</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Reagent Inventory</span>
+          </a>
+          <a href="#" title="Calibration" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">tune</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Calibration</span>
+          </a>
+          <a href="#" title="Maintenance" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">build</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Maintenance</span>
+          </a>
+          <a href="#" title="Safety Incidents" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">health_and_safety</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Safety Incidents</span>
+          </a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">Administration</span>
+          <a href="#" title="Clients &amp; Researchers" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">groups</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Clients &amp; Researchers</span>
+          </a>
+          <a href="#" title="Appointments" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">event</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Appointments</span>
+          </a>
+          <a href="#" title="Billing &amp; Payments" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">receipt_long</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Billing &amp; Payments</span>
+          </a>
+          <a href="#" title="Reports" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">analytics</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Reports</span>
+          </a>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span data-design-text-token="label-sm" class="sidebar-label px-gutter-sm font-label text-label-sm text-secondary-container/80 uppercase">System</span>
+          <a href="#" title="User Management" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">manage_accounts</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">User Management</span>
+          </a>
+          <a href="#" title="Audit Logs" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">history</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Audit Logs</span>
+          </a>
+          <a href="#" title="Settings" class="flex items-center gap-gutter-sm px-gutter-sm h-9 rounded text-secondary-container hover:bg-secondary hover:text-on-primary">
+            <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">settings</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Settings</span>
+          </a>
+        </div>
+      </nav>
+    </aside>
+
+    <!-- Main Application Column -->
+    <div class="flex-1 flex flex-col min-w-0">
+      <!-- Top Navigation Bar (Shell Parity) -->
+      <header class="h-16 bg-surface border-b border-outline px-gutter-md lg:px-gutter-lg flex items-center justify-between gap-gutter-md sticky top-0 z-20">
+        <div class="flex items-center gap-gutter-md min-w-0">
+          <button id="open-mobile-nav" type="button" aria-label="Open navigation menu" class="lg:hidden w-9 h-9 rounded border border-outline flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">menu</span>
+          </button>
+          <nav aria-label="Breadcrumb" class="flex items-center gap-gutter-xs min-w-0">
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Samples</span>
+            <span class="material-symbols-outlined text-[16px] text-on-surface-variant" aria-hidden="true">chevron_right</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary">FUW-S-2026-0042</span>
+            <span class="material-symbols-outlined text-[16px] text-on-surface-variant" aria-hidden="true">chevron_right</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface truncate">Chain of Custody</span>
+          </nav>
+        </div>
+
+        <div class="flex items-center gap-gutter-md">
+          <div class="hidden md:flex relative items-center w-64">
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">search</span>
+            <input type="search" placeholder="Search samples, equipment, IDs..." class="h-9 w-full rounded border border-outline bg-surface-container-low pl-9 pr-gutter-sm font-body text-body-sm text-on-surface placeholder:text-on-surface-variant focus:bg-surface focus:border-accent-blue focus:ring-1 focus:ring-accent-blue focus:outline-none">
+          </div>
+          <button type="button" aria-label="Notifications (4 unread)" class="relative w-9 h-9 rounded border border-outline bg-surface hover:bg-surface-container-low flex items-center justify-center text-on-surface-variant">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">notifications</span>
+            <span class="w-2 h-2 rounded-full bg-danger absolute top-1.5 right-1.5"></span>
+          </button>
+          <div class="flex items-center gap-gutter-sm pl-gutter-sm border-l border-outline">
+            <button type="button" class="flex items-center gap-gutter-sm rounded px-1.5 py-1 hover:bg-surface-container-low">
+              <div class="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+                <span data-design-text-token="label-md" class="font-label text-label-md">IB</span>
+              </div>
+              <div class="hidden sm:flex flex-col text-left">
+                <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">Ibrahim Bello</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant">Administrator</span>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-on-surface-variant hidden sm:inline-block" aria-hidden="true">expand_more</span>
+            </button>
+            <button type="button" aria-label="Sign out" title="Logout" class="w-8 h-8 rounded text-on-surface-variant hover:bg-surface-container-low hover:text-danger flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">logout</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Main Workspace Content -->
+      <main class="flex-1 p-gutter-md lg:p-gutter-lg max-w-[1440px] w-full mx-auto flex flex-col gap-gutter-md">
+        <!-- Contextual Sample Header -->
+        <section class="flex flex-wrap items-center justify-between gap-gutter-md">
+          <div class="flex items-center gap-gutter-md">
+            <a href="#" aria-label="Back to Sample Listing" class="w-9 h-9 rounded border border-outline-strong bg-surface hover:bg-surface-container-low flex items-center justify-center text-on-surface shrink-0">
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">arrow_back</span>
+            </a>
+            <div>
+              <div class="flex flex-wrap items-center gap-gutter-sm">
+                <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-on-surface">Sample Chain-of-Custody</h1>
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm px-2 py-0.5 rounded bg-primary-container text-primary">FUW-S-2026-0042</span>
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Results Released</span>
+              </div>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">
+                River Benue Water Specimen (500 mL Amber Glass) • Verified traceability log
+              </p>
+            </div>
+          </div>
+
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-gutter-sm w-full sm:w-auto">
+            <button data-component-id="button-outline" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 rounded bg-surface border border-outline-strong text-on-surface hover:bg-surface-container-low">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">print</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Print Custody Log</span>
+            </button>
+            <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded bg-primary text-on-primary hover:bg-secondary">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add_task</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Record Custody Event</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 5-Stage Workflow Progress Stepper -->
+        <section aria-label="Sample Workflow Progress" class="bg-surface border border-outline rounded-lg p-gutter-md">
+          <ol class="grid grid-cols-2 sm:grid-cols-5 gap-gutter-sm">
+            <li class="flex items-center gap-2">
+              <span class="w-6 h-6 rounded-full bg-success text-on-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">check</span></span>
+              <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">1. Received</span>
+            </li>
+            <li class="flex items-center gap-2">
+              <span class="w-6 h-6 rounded-full bg-success text-on-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">check</span></span>
+              <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">2. Registered</span>
+            </li>
+            <li class="flex items-center gap-2">
+              <span class="w-6 h-6 rounded-full bg-success text-on-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">check</span></span>
+              <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">3. Assigned</span>
+            </li>
+            <li class="flex items-center gap-2">
+              <span class="w-6 h-6 rounded-full bg-success text-on-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">check</span></span>
+              <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface">4. Analysed</span>
+            </li>
+            <li class="flex items-center gap-2">
+              <span class="w-6 h-6 rounded-full bg-success text-on-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">check</span></span>
+              <span data-design-text-token="label-md" class="font-label text-label-md text-on-success-container">5. Released</span>
+            </li>
+          </ol>
+        </section>
+
+        <!-- Split Detail Layout: Sample Summary + Results (4 cols) + Vertical Chain-of-Custody Timeline (8 cols) -->
+        <section class="grid grid-cols-1 xl:grid-cols-12 gap-gutter-md items-start">
+          <!-- Left 4 Columns: Sample Identification & Verified Results -->
+          <aside class="xl:col-span-4 flex flex-col gap-gutter-md">
+            <article class="bg-surface border border-outline rounded-lg p-gutter-md flex flex-col gap-gutter-md">
+              <div class="flex items-center justify-between pb-gutter-sm border-b border-outline">
+                <div>
+                  <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant uppercase">Specimen Tag</span>
+                  <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary">FUW-S-2026-0042</p>
+                </div>
+                <!-- QR Code Placeholder -->
+                <div class="w-16 h-16 rounded border border-outline-strong bg-surface-container-low flex items-center justify-center" aria-label="Sample QR Code">
+                  <span class="material-symbols-outlined text-[40px] text-primary" aria-hidden="true">qr_code_2</span>
+                </div>
+              </div>
+
+              <dl class="grid grid-cols-1 gap-gutter-sm">
+                <div class="flex justify-between gap-2 py-1 border-b border-outline/60">
+                  <dt data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Client</dt>
+                  <dd data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface text-right">Dr. Amina Danjuma</dd>
+                </div>
+                <div class="flex justify-between gap-2 py-1 border-b border-outline/60">
+                  <dt data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Department</dt>
+                  <dd data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface text-right">Biological Sciences</dd>
+                </div>
+                <div class="flex justify-between gap-2 py-1 border-b border-outline/60">
+                  <dt data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Requested Tests</dt>
+                  <dd data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface text-right">Water Quality, pH, Conductivity</dd>
+                </div>
+                <div class="flex justify-between gap-2 py-1 border-b border-outline/60">
+                  <dt data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Assigned Scientist</dt>
+                  <dd data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface text-right">Grace Yakubu</dd>
+                </div>
+                <div class="flex justify-between gap-2 py-1 border-b border-outline/60">
+                  <dt data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Storage Location</dt>
+                  <dd data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface text-right">Cold Room A • Rack 04</dd>
+                </div>
+                <div class="flex justify-between gap-2 py-1">
+                  <dt data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Sample Condition</dt>
+                  <dd><span class="inline-flex items-center px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Intact • Sealed</span></dd>
+                </div>
+              </dl>
+            </article>
+
+            <!-- Released Test Results Summary -->
+            <article class="bg-surface border border-outline rounded-lg overflow-hidden">
+              <header class="px-gutter-md py-3 border-b border-outline bg-surface-container-low flex items-center justify-between">
+                <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Released Results</h2>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-success-container">Approved</span>
+              </header>
+              <table class="w-full text-left border-collapse">
+                <tbody class="divide-y divide-outline">
+                  <tr>
+                    <td class="py-2.5 px-gutter-md"><span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface">pH Analysis</span></td>
+                    <td class="py-2.5 px-gutter-md text-right"><span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface tabular-nums">7.18 pH</span></td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 px-gutter-md"><span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface">Conductivity</span></td>
+                    <td class="py-2.5 px-gutter-md text-right"><span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface tabular-nums">245 µS/cm</span></td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 px-gutter-md"><span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface">Nitrate (UV-Vis)</span></td>
+                    <td class="py-2.5 px-gutter-md text-right"><span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface tabular-nums">4.2 mg/L</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </article>
+          </aside>
+
+          <!-- Right 8 Columns: 9-Step Chain-of-Custody Timeline -->
+          <article class="xl:col-span-8 bg-surface border border-outline rounded-lg p-gutter-lg">
+            <header class="flex items-center justify-between pb-gutter-md mb-gutter-md border-b border-outline">
+              <div>
+                <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Custody &amp; Audit Trail</h2>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Chronological record of every custody transfer and status transition</p>
+              </div>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">8 events</span>
+            </header>
+
+            <ol class="relative border-l-2 border-outline ml-3 flex flex-col gap-gutter-md">
+              <li class="pl-6 relative">
+                <span class="w-3 h-3 rounded-full bg-success ring-4 ring-surface absolute -left-[7px] top-1.5" aria-hidden="true"></span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Results Released</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">2026-11-25 15:10 WAT</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-0.5">
+                  Responsible: Dr. Musa Danladi (Senior Scientist) • <span class="font-mono text-mono-sm">Approved → Released</span>
+                </p>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-1">Official laboratory report issued to client portal and archived.</p>
+              </li>
+
+              <li class="pl-6 relative">
+                <span class="w-3 h-3 rounded-full bg-success ring-4 ring-surface absolute -left-[7px] top-1.5" aria-hidden="true"></span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Results Approved</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">2026-11-25 14:22 WAT</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-0.5">
+                  Responsible: Dr. Musa Danladi (Senior Scientist) • <span class="font-mono text-mono-sm">Submitted → Approved</span>
+                </p>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-1">Calibration curve and blank controls verified within WHO tolerance.</p>
+              </li>
+
+              <li class="pl-6 relative">
+                <span class="w-3 h-3 rounded-full bg-accent-blue ring-4 ring-surface absolute -left-[7px] top-1.5" aria-hidden="true"></span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Results Submitted</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">2026-11-25 13:45 WAT</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-0.5">
+                  Responsible: Grace Yakubu (Laboratory Scientist) • <span class="font-mono text-mono-sm">Completed → Submitted</span>
+                </p>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-1">pH 7.18, Conductivity 245 µS/cm entered with spectrophotometer printout.</p>
+              </li>
+
+              <li class="pl-6 relative">
+                <span class="w-3 h-3 rounded-full bg-accent-blue ring-4 ring-surface absolute -left-[7px] top-1.5" aria-hidden="true"></span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Testing Completed</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">2026-11-25 12:30 WAT</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-0.5">
+                  Responsible: Grace Yakubu (Laboratory Scientist) • <span class="font-mono text-mono-sm">In Analysis → Completed</span>
+                </p>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-1">Triplicate readings completed on FUW-EQP-001 and pH Meter.</p>
+              </li>
+
+              <li class="pl-6 relative">
+                <span class="w-3 h-3 rounded-full bg-scientific-teal ring-4 ring-surface absolute -left-[7px] top-1.5" aria-hidden="true"></span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Analysis Started</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">2026-11-25 10:15 WAT</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-0.5">
+                  Responsible: Grace Yakubu (Laboratory Scientist) • <span class="font-mono text-mono-sm">Assigned → In Analysis</span>
+                </p>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-1">Specimen checked out from Cold Room A Rack 04.</p>
+              </li>
+
+              <li class="pl-6 relative">
+                <span class="w-3 h-3 rounded-full bg-info ring-4 ring-surface absolute -left-[7px] top-1.5" aria-hidden="true"></span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Sample Assigned</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">2026-11-24 16:05 WAT</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-0.5">
+                  Responsible: Sadiq Abubakar (Lab Coordinator) • <span class="font-mono text-mono-sm">Registered → Assigned</span>
+                </p>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-1">Assigned to Water &amp; Environmental Chemistry bench.</p>
+              </li>
+
+              <li class="pl-6 relative">
+                <span class="w-3 h-3 rounded-full bg-info ring-4 ring-surface absolute -left-[7px] top-1.5" aria-hidden="true"></span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Sample Registered &amp; Verified</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">2026-11-24 14:40 WAT</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-0.5">
+                  Responsible: Sadiq Abubakar (Lab Coordinator) • <span class="font-mono text-mono-sm">Received → Registered</span>
+                </p>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-1">Seal integrity confirmed, barcode label affixed, stored at 4 °C.</p>
+              </li>
+
+              <li class="pl-6 relative">
+                <span class="w-3 h-3 rounded-full bg-secondary-text ring-4 ring-surface absolute -left-[7px] top-1.5" aria-hidden="true"></span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Sample Received</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">2026-11-24 14:12 WAT</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-0.5">
+                  Responsible: Aisha Mohammed (Intake Technician) • <span class="font-mono text-mono-sm">New → Received</span>
+                </p>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant mt-1">Delivered by Dr. Amina Danjuma in chilled transport box.</p>
+              </li>
+            </ol>
+          </article>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var sidebar = document.getElementById('app-sidebar');
+      var collapseBtn = document.getElementById('collapse-sidebar-btn');
+      var openMobileBtn = document.getElementById('open-mobile-nav');
+      var closeMobileBtn = document.getElementById('close-mobile-nav');
+      var backdrop = document.getElementById('mobile-nav-backdrop');
+
+      if (collapseBtn && sidebar) {
+        collapseBtn.addEventListener('click', function () {
+          var collapsed = sidebar.classList.toggle('w-[72px]');
+          sidebar.classList.toggle('w-[256px]', !collapsed);
+          var labels = sidebar.querySelectorAll('.sidebar-label');
+          for (var i = 0; i < labels.length; i++) {
+            labels[i].classList.toggle('hidden', collapsed);
+          }
+        });
+      }
+
+      function setMobileNav(open) {
+        if (!sidebar || !backdrop) return;
+        sidebar.classList.toggle('hidden', !open);
+        sidebar.classList.toggle('fixed', open);
+        sidebar.classList.toggle('inset-y-0', open);
+        sidebar.classList.toggle('left-0', open);
+        backdrop.classList.toggle('hidden', !open);
+      }
+
+      if (openMobileBtn) openMobileBtn.addEventListener('click', function () { setMobileNav(true); });
+      if (closeMobileBtn) closeMobileBtn.addEventListener('click', function () { setMobileNav(false); });
+      if (backdrop) backdrop.addEventListener('click', function () { setMobileNav(false); });
+    })();
+  </script>
+
+
+</body></html>
