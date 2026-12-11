@@ -19,7 +19,7 @@ catch (error) { console.warn("[FUW-CLMIS] Could not read this tab's emulator sel
 export const useEmulators = isLocalHost && (emulatorOptIn || rememberedEmulatorOptIn);
 export const isDevelopment = isLocalHost;
 
-// Client configuration values (identifiers, not secrets). Security comes from Firestore Rules and Cloud Functions.
+// Client configuration values (identifiers, not secrets). Server mutations are authorized by the Vercel API.
 const firebaseConfig = {
   apiKey: "AIzaSyCFqCeGRcob8lwwARU9Y5RXad_SLO2liG4",
   authDomain: "fuw-central-lab-mis.firebaseapp.com",

@@ -4,7 +4,7 @@ import { ROLES } from "../config/roles.js";
 import { esc } from "../utils/dom.js";
 import { alertBox, badge, confirmDialog, emptyState, loadingState, toast } from "../components/ui.js";
 import { collection, getDocs } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
+import { httpsCallable } from "../config/callable-api.js";
 import { db, functions } from "../config/firebase.js";
 
 const session = await requireSession("users");

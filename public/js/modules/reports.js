@@ -1,6 +1,6 @@
 import { requireSession } from "../auth/session.js";
 import { mountShell } from "../layouts/shell.js";
-import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
+import { httpsCallable } from "../config/callable-api.js";
 import { functions } from "../config/firebase.js";
 
 const session = await requireSession("reports");

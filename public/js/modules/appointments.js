@@ -2,7 +2,7 @@
 import { mountShell } from "../layouts/shell.js";
 import { esc } from "../utils/dom.js";
 import { collection, getDocs, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
+import { httpsCallable } from "../config/callable-api.js";
 import { db, functions } from "../config/firebase.js";
 
 const session = await requireSession("appointments");

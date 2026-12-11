@@ -7,7 +7,27 @@ const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue, Timestamp, AggregateField } = require("firebase-admin/firestore");
 
-initializeApp();
+const isVercelRuntime = typeof process !== "undefined" && Boolean(process.env && process.env.VERCEL);
+if (isVercelRuntime) {
+  const { cert, getApps } = require("firebase-admin/app");
+  const projectId = process.env.FIREBASE_PROJECT_ID;
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY;
+  if (projectId !== "fuw-central-lab-mis" || !clientEmail || !privateKey) {
+    throw new Error("Vercel Firebase Admin credentials are missing or target the wrong project.");
+  }
+  if (!getApps().length) {
+    initializeApp({
+      credential: cert({
+        projectId,
+        clientEmail,
+        privateKey: privateKey.replace(/\\n/g, "\n")
+      })
+    });
+  }
+} else {
+  initializeApp();
+}
 setGlobalOptions({ region: "europe-west1", maxInstances: 10 });
 
 const db = getFirestore();
