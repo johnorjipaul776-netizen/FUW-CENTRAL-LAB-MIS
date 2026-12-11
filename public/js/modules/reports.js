@@ -6,7 +6,7 @@ import { functions } from "../config/firebase.js";
 const session = await requireSession("reports");
 const page = mountShell(session, { pageId: "reports", title: "Laboratory Reports" });
 
-page.content.innerHTML = `
+page.innerHTML = `
   <section class="page-section">
     <div class="section-heading">
       <h2>Operational summary</h2>
@@ -17,8 +17,8 @@ page.content.innerHTML = `
   </section>
 `;
 
-const output = page.content.querySelector("#report-output");
-const button = page.content.querySelector("#generate-report");
+const output = page.querySelector("#report-output");
+const button = page.querySelector("#generate-report");
 
 function label(key) {
   return key.replace(/([A-Z])/g, " $1").replace(/^./, value => value.toUpperCase());
