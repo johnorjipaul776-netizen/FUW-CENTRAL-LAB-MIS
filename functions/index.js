@@ -2859,7 +2859,8 @@ async function prepareAuthMutation(operation, ownerId, generation, expectedProfi
       requestedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
       nextAttemptAt: FieldValue.delete(),
-      lastError: FieldValue.delete()
+      lastError: FieldValue.delete(),
+      lastErrorCode: FieldValue.delete()
     });
     return nextVersion;
   });
@@ -2883,7 +2884,8 @@ async function completeReconciliationSignal(targetUid, ownerId, generation, vers
       synchronizedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
       nextAttemptAt: FieldValue.delete(),
-      lastError: FieldValue.delete()
+      lastError: FieldValue.delete(),
+      lastErrorCode: FieldValue.delete()
     });
     return true;
   });
@@ -3026,6 +3028,7 @@ async function processOneAdminOperation(operationSnap, ownerId, generation) {
       state: "synchronized", synchronizedAt: FieldValue.serverTimestamp(),
       synchronizedProfileSequence: applied.profileSequence,
       sessionRevocationPending, lastError: FieldValue.delete(),
+      lastErrorCode: FieldValue.delete(),
       updatedAt: FieldValue.serverTimestamp()
     });
     // A role-only operation cannot discharge an outstanding status reconciliation.
@@ -3034,7 +3037,7 @@ async function processOneAdminOperation(operationSnap, ownerId, generation) {
         state: "synchronized", synchronizedProfileSequence: applied.profileSequence,
         synchronizedAt: FieldValue.serverTimestamp(),
         nextAttemptAt: FieldValue.delete(),
-        lastError: FieldValue.delete(),
+        lastError: FieldValue.delete(), lastErrorCode: FieldValue.delete(),
         updatedAt: FieldValue.serverTimestamp()
       });
     }
@@ -3069,7 +3072,8 @@ async function recordOperationFailure(operationRef, ownerId, generation, attempt
       state: terminal ? "needs_attention" : "pending",
       nextAttemptAt: terminal ? FieldValue.delete()
         : Timestamp.fromMillis(Date.now() + delayMs),
-      lastError: String(error && error.message || "Synchronization failed").slice(0, 240),
+      lastError: OPERATION_FAILURE_MESSAGES[operationFailureCode(error)],
+      lastErrorCode: operationFailureCode(error),
       failedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
     });
@@ -3161,7 +3165,8 @@ async function recordReconciliationFailure(signalRef, ownerId, generation, claim
       state: terminal ? "needs_attention" : "pending",
       nextAttemptAt: terminal ? FieldValue.delete()
         : Timestamp.fromMillis(Date.now() + delayMs),
-      lastError: String(error && error.message || "Reconciliation failed").slice(0, 240),
+      lastError: OPERATION_FAILURE_MESSAGES[operationFailureCode(error)],
+      lastErrorCode: operationFailureCode(error),
       failedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
     });
@@ -3503,6 +3508,29 @@ function requireNonnegativeSafeInteger(value, name, { optional = false } = {}) {
   return value;
 }
 
+const OPERATION_FAILURE_MESSAGES = Object.freeze({
+  "auth/user-not-found": "The linked Firebase Authentication account no longer exists.",
+  "auth/insufficient-permission": "Firebase Admin credentials lack permission to update Authentication users. Verify the Vercel service-account permissions.",
+  "auth/invalid-credential": "Firebase rejected the Admin credentials. Verify the Vercel Production credentials and project ID.",
+  "app/invalid-credential": "Firebase rejected the Admin credentials. Verify the Vercel Production credentials and project ID.",
+  "auth/project-not-found": "Firebase could not find the configured project. Verify FIREBASE_PROJECT_ID and the production project mapping.",
+  "auth/invalid-uid": "The linked Firebase Authentication UID is invalid and requires administrator review.",
+  "auth/invalid-claims": "Firebase rejected the role or status claims. Review the assigned role and claim values.",
+  "auth/claims-too-large": "Firebase rejected the custom claims because their payload exceeds the supported limit.",
+  "auth/too-many-requests": "Firebase Authentication is rate-limiting this operation. Wait before retrying.",
+  "auth/internal-error": "Firebase Authentication returned a temporary internal error. The bounded retry can be checked again later.",
+  "app/network-error": "The backend could not reach Firebase Authentication. Verify connectivity and retry after the scheduled backoff.",
+  worker_lease_lost: "The worker lease expired before synchronization completed. The durable operation can be retried.",
+  synchronization_failed: "Firebase Authentication synchronization failed. The operation is retryable or requires administrator reconciliation."
+});
+
+function operationFailureCode(error) {
+  const code = typeof error?.code === "string" ? error.code : "";
+  if (Object.hasOwn(OPERATION_FAILURE_MESSAGES, code)) return code;
+  if (/operation lease was lost/i.test(String(error?.message || ""))) return "worker_lease_lost";
+  return "synchronization_failed";
+}
+
 async function operationResult(operationId, data) {
   const state = data.state;
   const attempts = requireNonnegativeSafeInteger(data.attempts, "Operation attempt count");
@@ -3530,13 +3558,25 @@ async function operationResult(operationId, data) {
   else if (currentAuthStatus === "needs_attention") reconciliationStatus = signal?.state === "needs_attention" ? "late_auth_needs_attention" : "required";
   else if (currentAuthStatus === "pending") reconciliationStatus = signal?.state === "pending" ? "late_auth_pending" : "pending";
   else reconciliationStatus = "complete";
+  const hasFailure = Boolean(data.lastError || signal?.lastError);
+  const failureCode = data.lastErrorCode || signal?.lastErrorCode;
+  const failureMessage = failureCode && Object.hasOwn(OPERATION_FAILURE_MESSAGES, failureCode)
+    ? OPERATION_FAILURE_MESSAGES[failureCode]
+    : "Firebase Authentication synchronization needs review.";
+  const retryAt = signal?.state === "pending" ? signal.nextAttemptAt : data.nextAttemptAt;
   return {
     operationId,
     targetUid: data.targetUid,
     type: data.type,
     state,
     attempts,
-    ...(data.lastError || signal?.lastError ? { errorSummary: "Authentication synchronization needs review; request reconciliation or operator follow-up." } : {}),
+    ...(hasFailure ? {
+      errorSummary: state === "needs_attention"
+        ? `${failureMessage} Automatic retries are exhausted; request administrator reconciliation or operator follow-up.`
+        : `${failureMessage} A bounded retry is pending.`
+    } : {}),
+    ...(retryAt && typeof retryAt.toMillis === "function"
+      ? { nextAttemptAt: new Date(retryAt.toMillis()).toISOString() } : {}),
     reconciliationStatus,
     currentAuthStatus,
     sessionRevocationPending: data.sessionRevocationPending === true
@@ -3547,7 +3587,8 @@ exports.getAdminOperationStatus = onCall(async req => {
   await requireAdmin(req);
   const data = requestData(req);
   const operationId = validateOperationId(data.operationId);
-  const snap = await operationCollection().doc(operationId).get();
+  const operationRef = operationCollection().doc(operationId);
+  const snap = await operationRef.get();
   if (!snap.exists) throw new HttpsError("not-found", "Operation not found.");
   const operation = snap.data();
   readOperationTarget(operation);
@@ -3555,7 +3596,14 @@ exports.getAdminOperationStatus = onCall(async req => {
     || !["pending", "synchronized", "needs_attention", "superseded"].includes(operation.state)) {
     throw new HttpsError("failed-precondition", "Operation record is invalid; manual review is required.");
   }
-  return await operationResult(operationId, operation);
+  const workerResult = await drainAdminOperations();
+  const latest = await operationRef.get();
+  if (!latest.exists) throw new HttpsError("not-found", "Operation not found.");
+  return {
+    ...await operationResult(operationId, latest.data()),
+    workerBusy: workerResult.busy === true,
+    workerProcessed: workerResult.processed
+  };
 });
 
 function timestampIso(value) {
@@ -3645,6 +3693,7 @@ exports.requestAdminOperationReconciliation = onCall(async req => {
       tx.update(operationRef, {
         state: "pending", attempts: 0, manualRetryCount: operationRetryCount + 1,
         nextAttemptAt: FieldValue.delete(), lastError: FieldValue.delete(),
+        lastErrorCode: FieldValue.delete(),
         reconciliationRequestedBy: actor.uid,
         reconciliationRequestedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
@@ -3660,6 +3709,7 @@ exports.requestAdminOperationReconciliation = onCall(async req => {
       tx.update(signalRef, {
         state: "pending", attempts: 0, manualRetryCount: signalRetryCount + 1,
         nextAttemptAt: FieldValue.delete(), lastError: FieldValue.delete(),
+        lastErrorCode: FieldValue.delete(),
         reconciliationRequestedBy: actor.uid,
         reconciliationRequestedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
@@ -3789,8 +3839,15 @@ exports.adminCreateUser = onCall(async req => {
   }
 
   // Claims are applied only by the serialized worker, which writes a durable signal first.
-  try { await drainAdminOperations(); } catch (_) { /* Scheduled reconciliation recovers the operation. */ }
-  let operationStatus = { operationId: provisioningId, operationState: "pending", pending: true };
+  let workerResult = { busy: false, processed: 0 };
+  let workerErrorSummary;
+  try { workerResult = await drainAdminOperations(); }
+  catch (error) { workerErrorSummary = OPERATION_FAILURE_MESSAGES[operationFailureCode(error)]; }
+  let operationStatus = {
+    operationId: provisioningId, operationState: "unknown", pending: false,
+    statusUnavailable: true,
+    errorSummary: "The account was created, but its role-synchronization record could not be read. Check the operation status before taking further action."
+  };
   try {
     const operationSnap = await operationRef.get();
     if (operationSnap.exists) {
@@ -3803,31 +3860,39 @@ exports.adminCreateUser = onCall(async req => {
           || result.reconciliationStatus === "required" || result.reconciliationStatus === "late_auth_needs_attention"
       };
     }
-  } catch (_) { /* The operation ID remains available for later administrator lookup. */ }
+  } catch (_) {
+    operationStatus = {
+      operationId: provisioningId, operationState: "unknown", pending: false,
+      statusUnavailable: true,
+      errorSummary: "The account was created, but its role-synchronization status could not be read. Check the operation status before taking further action."
+    };
+  }
 
   const roleSynchronizationStatus = operationStatus.operationState === "synchronized"
     ? "completed"
     : operationStatus.reconciliationRequired || operationStatus.operationState === "needs_attention"
       ? "failed"
-      : "pending";
-  let passwordSetupEmailStatus = "pending";
-  let passwordSetupEmailRetryable = true;
+      : operationStatus.statusUnavailable ? "unknown" : "pending";
+  let passwordSetupEmailStatus = "unknown";
+  let passwordSetupEmailRetryable = false;
   let passwordSetupEmailFailureCode;
   let passwordSetupEmailAttempts = 0;
   let passwordSetupEmailManualRetryAvailable = false;
   try {
     const [profileSnap, emailSnap] = await Promise.all([profileRef.get(), passwordEmailRef.get()]);
-    if (profileSnap.exists) {
-      const profile = profileSnap.data();
-      passwordSetupEmailStatus = profile.passwordSetupEmailStatus || "pending";
-      passwordSetupEmailRetryable = profile.passwordSetupEmailRetryable === true;
-      passwordSetupEmailFailureCode = profile.passwordSetupEmailFailureCode;
-      passwordSetupEmailAttempts = profile.passwordSetupEmailAttempts || 0;
-      passwordSetupEmailManualRetryAvailable = emailSnap.exists
-        && emailSnap.data().state === "failed"
-        && (emailSnap.data().manualRetryCount || 0) < 3;
-    }
-  } catch (_) { /* The durable outbox and scheduled worker retain the request state. */ }
+    if (!profileSnap.exists || !emailSnap.exists) throw new Error("provisioning status record missing");
+    const profile = profileSnap.data();
+    passwordSetupEmailStatus = profile.passwordSetupEmailStatus || "pending";
+    passwordSetupEmailRetryable = profile.passwordSetupEmailRetryable === true;
+    passwordSetupEmailFailureCode = profile.passwordSetupEmailFailureCode;
+    passwordSetupEmailAttempts = profile.passwordSetupEmailAttempts || 0;
+    passwordSetupEmailManualRetryAvailable = emailSnap.data().state === "failed"
+      && (emailSnap.data().manualRetryCount || 0) < 3;
+  } catch (_) {
+    passwordSetupEmailStatus = "unknown";
+    passwordSetupEmailRetryable = false;
+    passwordSetupEmailFailureCode = "status_unavailable";
+  }
   return {
     uid: user.uid,
     ...operationStatus,
@@ -3837,6 +3902,9 @@ exports.adminCreateUser = onCall(async req => {
     passwordSetupEmailRetryable,
     passwordSetupEmailAttempts,
     passwordSetupEmailManualRetryAvailable,
+    workerBusy: workerResult.busy === true,
+    workerProcessed: workerResult.processed,
+    ...(workerErrorSummary ? { workerErrorSummary } : {}),
     ...(passwordSetupEmailFailureCode ? { passwordSetupEmailFailureCode } : {})
   };
 });
@@ -3900,7 +3968,7 @@ exports.requestPasswordSetupEmail = onCall(async req => {
     });
   }
 
-  try { await drainAdminOperations(); } catch (_) { /* The scheduled reconciler retains the durable request. */ }
+  const workerResult = await drainAdminOperations();
   const currentProfile = await profileRef.get();
   const currentEmail = await emailRef.get();
   if (!currentProfile.exists || !currentEmail.exists) {
@@ -3916,6 +3984,8 @@ exports.requestPasswordSetupEmail = onCall(async req => {
     passwordSetupEmailAttempts: currentProfile.data().passwordSetupEmailAttempts || 0,
     passwordSetupEmailManualRetryAvailable: emailData.state === "failed"
       && Number.isSafeInteger(manualRetryCount) && manualRetryCount < 3,
+    workerBusy: workerResult.busy === true,
+    workerProcessed: workerResult.processed,
     ...(currentProfile.data().passwordSetupEmailFailureCode
       ? { passwordSetupEmailFailureCode: currentProfile.data().passwordSetupEmailFailureCode }
       : {}),

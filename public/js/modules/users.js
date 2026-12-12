@@ -176,6 +176,21 @@ function currentAuthStatusLabel(status) {
   return labels[status] || labels.unknown;
 }
 
+function emailFailureMessage(code) {
+  const messages = {
+    status_unavailable: "The account was created, but the password-email status record could not be read. Check the email-request status before retrying.",
+    configuration_missing: "FIREBASE_WEB_API_KEY is missing from the Vercel Production environment.",
+    request_context_missing: "The server could not determine the request IP needed for the Firebase email action. Verify Vercel's forwarded request headers.",
+    email_action_not_enabled: "Firebase rejected password-reset email actions. Enable Email/Password sign-in and review the password-reset email template.",
+    account_unavailable: "The provisioned Firebase Authentication account could not be found.",
+    account_mismatch: "The provisioned Firebase account email no longer matches the onboarding request.",
+    temporary_service_failure: "Firebase temporarily could not accept the email request. Check status again after the retry delay.",
+    attempt_limit_reached: "Automatic email retries are exhausted. Review Firebase configuration before using the bounded administrator retry.",
+    request_rejected: "Firebase rejected the email request. Review Firebase Authentication email-action settings and the backend configuration."
+  };
+  return messages[code] || "Firebase did not accept the email request. Check the Firebase Authentication configuration, then retry if available.";
+}
+
 async function inspectRecentOperations(button) {
   const uid = button.dataset.userUid;
   if (!uid) return;
@@ -248,13 +263,23 @@ function showOperationOutcome(result, operationId, actionLabel) {
       <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${operationActionButton("check", id, "Check status")}${reconciliationAction}</div>`;
     return;
   }
+  if (result.statusUnavailable) {
+    const title = actionLabel === "account creation"
+      ? "Account created; role synchronization status unavailable"
+      : "Synchronization status unavailable";
+    const description = result.errorSummary || "The backend could not read the current synchronization status. Check again before retrying.";
+    createMessage.innerHTML = `${alertBox("warning", title, description)}
+      <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${operationActionButton("check", id, "Check status")}</div>`;
+    return;
+  }
   if (result.reconciliationRequired || state === "needs_attention" || reconciliationStatus === "required" || reconciliationStatus.endsWith("needs_attention")) {
     const title = actionLabel === "account creation"
       ? "Account created; role synchronization needs administrator action"
       : "Administrator follow-up required";
-    const description = actionLabel === "account creation"
+    const defaultDescription = actionLabel === "account creation"
       ? "The account and profile were created, but role synchronization needs reconciliation. Request a bounded retry or escalate for manual review."
       : `The ${actionLabel} was accepted, but Authentication synchronization needs reconciliation. Request a bounded retry or escalate for manual review.`;
+    const description = result.errorSummary || defaultDescription;
     createMessage.innerHTML = `${alertBox("warning", title, description)}
       <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">
         ${operationActionButton("check", id, "Check status")}
@@ -267,9 +292,17 @@ function showOperationOutcome(result, operationId, actionLabel) {
     const title = actionLabel === "account creation"
       ? "Account created; role synchronization pending"
       : "Profile update accepted; Authentication sync pending";
-    const description = actionLabel === "account creation"
+    const defaultDescription = actionLabel === "account creation"
       ? "The Authentication account and Firestore profile were created. Role synchronization is still pending."
       : `The ${actionLabel} is saved in the user profile. Authentication synchronization has not yet been confirmed.`;
+    const retryAt = typeof result.nextAttemptAt === "string" && Number.isFinite(Date.parse(result.nextAttemptAt))
+      ? ` The next retry is scheduled for ${new Date(result.nextAttemptAt).toLocaleString()}.`
+      : "";
+    const workerStatus = [
+      result.workerBusy ? "Another administrator operation is being processed; check again shortly." : "",
+      result.workerErrorSummary || result.errorSummary || ""
+    ].filter(Boolean).join(" ");
+    const description = `${defaultDescription}${workerStatus ? ` ${workerStatus}` : ""}${retryAt}`;
     createMessage.innerHTML = `${alertBox("info", title, description)}
       <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${operationActionButton("check", id, "Check status")}</div>`;
     return;
@@ -298,12 +331,22 @@ function showPasswordSetupEmailOutcome(result) {
   if (status === "accepted") {
     passwordSetupEmailResult.innerHTML = alertBox("success", "Password setup email request accepted", "Firebase accepted the password setup email request. Inbox delivery is not confirmed.");
   } else if (status === "pending") {
-    passwordSetupEmailResult.innerHTML = `${alertBox("info", "Password setup email pending", "The password setup email request is queued or awaiting retry. Inbox delivery is not yet confirmed.")}
+    const pendingDetail = result.workerBusy
+      ? "Another administrator operation is being processed; check again shortly."
+      : typeof result.workerErrorSummary === "string"
+        ? result.workerErrorSummary
+      : typeof result.passwordSetupEmailFailureCode === "string"
+        ? emailFailureMessage(result.passwordSetupEmailFailureCode)
+        : "The request is queued or awaiting its retry time. Inbox delivery is not yet confirmed.";
+    passwordSetupEmailResult.innerHTML = `${alertBox("info", "Password setup email pending", pendingDetail)}
+      ${checkButton ? `<div class="row" style="margin-top:var(--s2)">${checkButton}</div>` : ""}`;
+  } else if (status === "unknown") {
+    passwordSetupEmailResult.innerHTML = `${alertBox("warning", "Password setup email status unavailable", emailFailureMessage(result.passwordSetupEmailFailureCode))}
       ${checkButton ? `<div class="row" style="margin-top:var(--s2)">${checkButton}</div>` : ""}`;
   } else {
     const retry = result.passwordSetupEmailManualRetryAvailable && canCheck
       ? `<button class="btn btn--outline" type="button" data-password-email-retry data-user-uid="${esc(result.uid)}" data-operation-id="${esc(result.operationId)}">Retry password setup email</button>` : "";
-    passwordSetupEmailResult.innerHTML = `${alertBox("danger", "Password setup email failed; administrator action required", "Firebase did not accept the email request. Check the Firebase Authentication configuration, then retry if available.")}
+    passwordSetupEmailResult.innerHTML = `${alertBox("danger", "Password setup email failed; administrator action required", emailFailureMessage(result.passwordSetupEmailFailureCode))}
       ${retry ? `<div class="row" style="margin-top:var(--s2)">${retry}</div>` : ""}`;
   }
 }

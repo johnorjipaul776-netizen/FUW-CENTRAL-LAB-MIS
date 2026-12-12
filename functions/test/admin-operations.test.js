@@ -9,6 +9,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const INDEX_SOURCE = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+const USERS_SOURCE = fs.readFileSync(path.join(__dirname, "..", "..", "public", "js", "modules", "users.js"), "utf8");
 const TEST_EXPORTS = `\nmodule.exports.__test = {
   normalizeFirebasePrivateKey,
   signalLateAuthWrite,
@@ -63,6 +64,7 @@ const TEST_EXPORTS = `\nmodule.exports.__test = {
   recordTestResult: exports.recordTestResult,
   reviewTestResult: exports.reviewTestResult,
   adminCreateUser: exports.adminCreateUser,
+  getAdminOperationStatus: exports.getAdminOperationStatus,
   requestPasswordSetupEmail: exports.requestPasswordSetupEmail
 };\n`;
 
@@ -348,6 +350,20 @@ test("Functions initialize through modular Admin SDK entry points", () => {
   assert.equal(typeof harness.handlers.adminCreateUser, "function");
 });
 
+test("User Management displays separate account, role-sync and password-email states", () => {
+  for (const message of [
+    "Account created; role synchronization pending",
+    "Account created; role synchronization completed",
+    "Password setup email pending",
+    "Password setup email request accepted",
+    "Password setup email failed; administrator action required"
+  ]) {
+    assert.ok(USERS_SOURCE.includes(message), `missing onboarding status message: ${message}`);
+  }
+  assert.match(USERS_SOURCE, /getAdminOperationStatusCall\(\{ operationId \}\)/);
+  assert.match(USERS_SOURCE, /Another administrator operation is being processed/);
+});
+
 test("Firebase Admin key normalization accepts multiline PEM with CRLF and surrounding whitespace", () => {
   const { internals } = makeHarness();
   const pem = "-----BEGIN PRIVATE KEY-----\nkey-material\n-----END PRIVATE KEY-----";
@@ -529,6 +545,75 @@ test("concurrent status processing performs one disabled-state update", async ()
   assert.equal(auth.users.get(TARGET_UID).disabled, false);
   assert.equal(auth.users.get(TARGET_UID).customClaims.status, "active");
   assert.equal((await db.doc(`adminOperations/${OPERATION_ID}`).get()).data().state, "synchronized");
+});
+
+test("authorized operation status checks drain pending work and return verified current status", async () => {
+  const { db, auth, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedOperation(db);
+  seedAuth(auth);
+
+  const status = await internals.getAdminOperationStatus({
+    auth: { uid: ADMIN_UID },
+    data: { operationId: OPERATION_ID }
+  });
+
+  assert.equal(status.state, "synchronized");
+  assert.equal(status.currentAuthStatus, "synchronized");
+  assert.equal(status.workerBusy, false);
+  assert.equal(status.workerProcessed, 1);
+  assert.equal(auth.users.get(TARGET_UID).customClaims.role, "scientist");
+});
+
+test("operation status checks report an active worker without competing for its lease", async () => {
+  const { db, auth, clock, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedOperation(db);
+  seedAuth(auth);
+  db.seed("system/adminOperationWorker", {
+    ownerId: "active-worker", generation: 1,
+    leaseExpiresAt: new FakeTimestamp(clock.now + 60_000)
+  });
+
+  const status = await internals.getAdminOperationStatus({
+    auth: { uid: ADMIN_UID },
+    data: { operationId: OPERATION_ID }
+  });
+
+  assert.equal(status.state, "pending");
+  assert.equal(status.workerBusy, true);
+  assert.equal(status.workerProcessed, 0);
+  assert.equal(auth.claimWrites, 0);
+});
+
+test("operation status checks preserve authorization and report safe failure causes", async () => {
+  const { db, auth, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedOperation(db);
+  seedAuth(auth);
+  auth.getUser = async () => {
+    const error = new Error("private credential detail");
+    error.code = "auth/insufficient-permission";
+    throw error;
+  };
+
+  await assertCallableCode(internals.getAdminOperationStatus({
+    auth: { uid: TARGET_UID },
+    data: { operationId: OPERATION_ID }
+  }), "permission-denied");
+  assert.equal((await db.doc(`adminOperations/${OPERATION_ID}`).get()).data().state, "pending");
+  assert.equal(auth.claimWrites, 0);
+
+  const status = await internals.getAdminOperationStatus({
+    auth: { uid: ADMIN_UID },
+    data: { operationId: OPERATION_ID }
+  });
+  const operation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
+  assert.equal(status.state, "pending");
+  assert.match(status.errorSummary, /Vercel service-account permissions/);
+  assert.equal(status.errorSummary.includes("private credential detail"), false);
+  assert.equal(operation.lastError.includes("private credential detail"), false);
+  assert.equal(operation.lastErrorCode, "auth/insufficient-permission");
 });
 
 test("a worker failure after mutating Auth leaves a durable signal for later recovery", async () => {
