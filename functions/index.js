@@ -2731,6 +2731,34 @@ async function ownsOperationLease(ownerId, generation) {
     && snap.data().leaseExpiresAt.toMillis() > Date.now();
 }
 
+async function activeOperationLeaseExpiry() {
+  const snap = await workerLockRef.get();
+  if (!snap.exists) return null;
+  const data = snap.data();
+  const expiresAt = data.leaseExpiresAt;
+  if (!data.ownerId || !expiresAt || typeof expiresAt.toMillis !== "function"
+    || expiresAt.toMillis() <= Date.now()) return null;
+  return new Date(expiresAt.toMillis()).toISOString();
+}
+
+function stagedOperationError(error, stage) {
+  const staged = new Error("Firebase Authentication synchronization failed.");
+  if (typeof error?.code === "string") staged.code = error.code;
+  staged.adminOperationStage = stage;
+  return staged;
+}
+
+function logAdminOperationFailure(operationId, stage, error, attempt) {
+  console.error("[FUW-CLMIS] Admin operation failed", {
+    event: "admin_operation_stage_failed",
+    operationId: typeof operationId === "string" && OPERATION_ID_RE.test(operationId)
+      ? operationId : "unknown",
+    stage,
+    errorCode: operationFailureCode(error),
+    ...(Number.isSafeInteger(attempt) ? { attempt } : {})
+  });
+}
+
 function profileSequence(data) {
   const sequence = data.lastAdminOperationSequence;
   if (sequence === undefined) return 0;
@@ -2941,11 +2969,13 @@ async function applyLatestProfileToAuth(operation, ownerId, generation) {
     let signalVersion = await prepareAuthMutation(operation, ownerId, generation, currentProfileSequence, state);
     if (signalVersion === null) continue;
     operation.reconciliationSignalVersion = signalVersion;
-    const authUser = await auth.getUser(operation.targetUid);
+    let authUser;
+    try { authUser = await auth.getUser(operation.targetUid); }
+    catch (error) { throw stagedOperationError(error, "auth_user_lookup"); }
     const claims = { ...(authUser.customClaims || {}), role: state.role, status: state.status };
     if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
     try { await auth.setCustomUserClaims(operation.targetUid, claims); }
-    catch (error) { throw error; } // The pre-write marker remains pending for recovery.
+    catch (error) { throw stagedOperationError(error, "auth_set_custom_claims"); }
     if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
     // Role operations never alter enabled/disabled state. A status operation applies the
     // latest profile status, even when a newer status request arrived while queued.
@@ -2955,11 +2985,13 @@ async function applyLatestProfileToAuth(operation, ownerId, generation) {
       operation.reconciliationSignalVersion = signalVersion;
       if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
       try { await auth.updateUser(operation.targetUid, { disabled: state.status === "suspended" }); }
-      catch (error) { throw error; } // The pre-write marker remains pending for recovery.
+      catch (error) { throw stagedOperationError(error, "auth_update_disabled_state"); }
       if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
     }
 
-    const verified = await auth.getUser(operation.targetUid);
+    let verified;
+    try { verified = await auth.getUser(operation.targetUid); }
+    catch (error) { throw stagedOperationError(error, "auth_verify_claims"); }
     if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
     const claimsMatch = verified.customClaims?.role === state.role
       && verified.customClaims?.status === state.status;
@@ -3415,7 +3447,10 @@ async function drainAdminOperations() {
           await processReconciliationSignal(signalSnap.ref, ownerId, generation, claim);
           processed++;
         } catch (error) {
-          try { await recordReconciliationFailure(signalSnap.ref, ownerId, generation, claim, error); } catch (_) { /* Signal remains durable for later recovery. */ }
+          const diagnosticOperationId = claim.signal?.operationId || "unknown";
+          logAdminOperationFailure(diagnosticOperationId, error.adminOperationStage || "reconciliation_processing", error, claim.attempts);
+          try { await recordReconciliationFailure(signalSnap.ref, ownerId, generation, claim, error); }
+          catch (recordError) { logAdminOperationFailure(diagnosticOperationId, "reconciliation_failure_persist", recordError, claim.attempts); }
           break;
         }
         continue;
@@ -3441,8 +3476,9 @@ async function drainAdminOperations() {
           await processOneAdminOperation(opSnap, ownerId, generation);
           processed++;
         } catch (error) {
+          logAdminOperationFailure(opSnap.id, error.adminOperationStage || "operation_processing", error, claim.attempts);
           try { await recordOperationFailure(opSnap.ref, ownerId, generation, claim.attempts, error); }
-          catch (_) { /* A failed failure-record write leaves the operation pending for scheduled recovery. */ }
+          catch (recordError) { logAdminOperationFailure(opSnap.id, "operation_failure_persist", recordError, claim.attempts); }
           break;
         }
         continue;
@@ -3596,13 +3632,48 @@ exports.getAdminOperationStatus = onCall(async req => {
     || !["pending", "synchronized", "needs_attention", "superseded"].includes(operation.state)) {
     throw new HttpsError("failed-precondition", "Operation record is invalid; manual review is required.");
   }
-  const workerResult = await drainAdminOperations();
+  let workerResult;
+  try { workerResult = await drainAdminOperations(); }
+  catch (error) {
+    logAdminOperationFailure(operationId, "status_check_worker", error);
+    throw error;
+  }
   const latest = await operationRef.get();
   if (!latest.exists) throw new HttpsError("not-found", "Operation not found.");
+  const latestOperation = latest.data();
+  const workerLeaseExpiresAt = workerResult.busy ? await activeOperationLeaseExpiry() : null;
+  const retryAt = latestOperation.state === "pending" && latestOperation.nextAttemptAt
+    && typeof latestOperation.nextAttemptAt.toMillis === "function"
+    ? new Date(latestOperation.nextAttemptAt.toMillis()).toISOString()
+    : null;
+  const pendingReason = latestOperation.state !== "pending" ? undefined
+    : workerResult.busy ? "worker_busy"
+      : retryAt && Date.parse(retryAt) > Date.now() ? "retry_backoff"
+        : workerResult.processed === 0 ? "not_processed" : "worker_processed_other_operation";
+  if (latestOperation.state === "pending") {
+    console.info("[FUW-CLMIS] Admin operation status checked", {
+      event: "admin_operation_status_pending",
+      operationId,
+      stage: "status_check_complete",
+      pendingReason,
+      attempts: latestOperation.attempts,
+      workerProcessed: workerResult.processed,
+      workerBusy: workerResult.busy === true,
+      ...(retryAt ? { nextAttemptAt: retryAt } : {}),
+      ...(workerLeaseExpiresAt ? { workerLeaseExpiresAt } : {}),
+      ...(latestOperation.lastErrorCode
+        ? { errorCode: Object.hasOwn(OPERATION_FAILURE_MESSAGES, latestOperation.lastErrorCode)
+          ? latestOperation.lastErrorCode : "unknown" }
+        : {})
+    });
+  }
   return {
-    ...await operationResult(operationId, latest.data()),
+    ...await operationResult(operationId, latestOperation),
     workerBusy: workerResult.busy === true,
-    workerProcessed: workerResult.processed
+    workerProcessed: workerResult.processed,
+    ...(pendingReason ? { pendingReason } : {}),
+    ...(retryAt ? { nextAttemptAt: retryAt } : {}),
+    ...(workerLeaseExpiresAt ? { workerLeaseExpiresAt } : {})
   };
 });
 
@@ -3740,16 +3811,17 @@ exports.adminCreateUser = onCall(async req => {
   const staffId = str(data.staffId, 40, "Staff ID", false);
   const department = str(data.department, 120, "Department", false);
 
+  const provisioningId = crypto.randomUUID();
   let user;
   try {
     // The person sets their password through Firebase's built-in reset email.
-    user = await auth.createUser({ email, displayName, password: require("crypto").randomBytes(24).toString("base64url") });
+    user = await auth.createUser({ email, displayName, password: crypto.randomBytes(24).toString("base64url") });
   } catch (e) {
     if (e.code === "auth/email-already-exists") throw new HttpsError("already-exists", "An account with this email already exists.");
+    logAdminOperationFailure(provisioningId, "auth_account_creation", e);
     throw new HttpsError("internal", "Account could not be created.");
   }
   const profileRef = db.doc(`users/${user.uid}`);
-  const provisioningId = require("crypto").randomUUID();
   const auditRef = db.collection("auditLogs").doc();
   const operationRef = operationCollection().doc(provisioningId);
   const passwordEmailRef = passwordSetupEmailCollection().doc(user.uid);
@@ -3795,6 +3867,7 @@ exports.adminCreateUser = onCall(async req => {
       }, actor.role));
     });
   } catch (e) {
+    logAdminOperationFailure(provisioningId, "firestore_account_provisioning", e);
     const failures = [];
     // A transaction acknowledgement can be lost after commit. Continue only if all
     // provisioning records carry this invocation's ID; otherwise clean up owned records.

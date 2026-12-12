@@ -148,8 +148,11 @@ function mutationFailureMessage(error) {
   return callableErrorMessage(error);
 }
 
-function operationActionButton(action, operationId, label) {
-  return `<button class="btn btn--outline" type="button" data-operation-action="${esc(action)}" data-operation-id="${esc(operationId)}">${esc(label)}</button>`;
+function operationActionButton(action, operationId, label, context) {
+  const operationContext = ["account_creation", "user_update"].includes(context)
+    ? ` data-operation-context="${context}"`
+    : "";
+  return `<button class="btn btn--outline" type="button" data-operation-action="${esc(action)}" data-operation-id="${esc(operationId)}"${operationContext}>${esc(label)}</button>`;
 }
 
 function operationStatePresentation(operation) {
@@ -255,12 +258,14 @@ function showOperationOutcome(result, operationId, actionLabel) {
   }
 
   const reconciliationStatus = String(result.reconciliationStatus || "");
+  const operationContext = actionLabel === "account creation" ? "account_creation" : "user_update";
+  const statusButton = operationActionButton("check", id, "Check status", operationContext);
   if (state === "superseded") {
     const currentAuth = currentAuthStatusLabel(result.currentAuthStatus);
     const reconciliationAction = result.currentAuthStatus === "needs_attention"
       ? operationActionButton("reconcile", id, "Request reconciliation") : "";
     createMessage.innerHTML = `${alertBox("info", "Operation superseded", `This historical operation was replaced by a newer change. Current user Authentication status: ${esc(currentAuth)}.`)}
-      <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${operationActionButton("check", id, "Check status")}${reconciliationAction}</div>`;
+      <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${statusButton}${reconciliationAction}</div>`;
     return;
   }
   if (result.statusUnavailable) {
@@ -269,7 +274,7 @@ function showOperationOutcome(result, operationId, actionLabel) {
       : "Synchronization status unavailable";
     const description = result.errorSummary || "The backend could not read the current synchronization status. Check again before retrying.";
     createMessage.innerHTML = `${alertBox("warning", title, description)}
-      <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${operationActionButton("check", id, "Check status")}</div>`;
+      <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${statusButton}</div>`;
     return;
   }
   if (result.reconciliationRequired || state === "needs_attention" || reconciliationStatus === "required" || reconciliationStatus.endsWith("needs_attention")) {
@@ -282,8 +287,8 @@ function showOperationOutcome(result, operationId, actionLabel) {
     const description = result.errorSummary || defaultDescription;
     createMessage.innerHTML = `${alertBox("warning", title, description)}
       <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">
-        ${operationActionButton("check", id, "Check status")}
-        ${operationActionButton("reconcile", id, "Request reconciliation")}
+        ${statusButton}
+        ${operationActionButton("reconcile", id, "Request reconciliation", operationContext)}
       </div>`;
     return;
   }
@@ -299,12 +304,22 @@ function showOperationOutcome(result, operationId, actionLabel) {
       ? ` The next retry is scheduled for ${new Date(result.nextAttemptAt).toLocaleString()}.`
       : "";
     const workerStatus = [
-      result.workerBusy ? "Another administrator operation is being processed; check again shortly." : "",
+      result.pendingReason === "worker_busy"
+        ? `A worker currently holds the operation lease${result.workerLeaseExpiresAt && Number.isFinite(Date.parse(result.workerLeaseExpiresAt))
+          ? ` until ${new Date(result.workerLeaseExpiresAt).toLocaleString()}`
+          : ""}. Check again after it expires.`
+        : result.pendingReason === "retry_backoff"
+          ? "The operation is waiting for its bounded retry delay."
+          : result.pendingReason === "not_processed"
+            ? "The worker did not process this operation during the check. Review the backend diagnostic log for its stage."
+            : result.pendingReason === "worker_processed_other_operation"
+              ? "The worker processed other queued work, but this operation remains queued. Check status again to continue recovery."
+            : result.workerBusy ? "Another administrator operation is being processed; check again shortly." : "",
       result.workerErrorSummary || result.errorSummary || ""
     ].filter(Boolean).join(" ");
     const description = `${defaultDescription}${workerStatus ? ` ${workerStatus}` : ""}${retryAt}`;
     createMessage.innerHTML = `${alertBox("info", title, description)}
-      <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${operationActionButton("check", id, "Check status")}</div>`;
+      <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${statusButton}</div>`;
     return;
   }
   if (result.sessionRevocationPending) {
@@ -384,7 +399,8 @@ async function handleOperationAction(button) {
   try {
     if (action === "check") {
       const response = await getAdminOperationStatusCall({ operationId });
-      showOperationOutcome(response.data || {}, operationId, "user update");
+      const context = button.dataset.operationContext === "account_creation" ? "account creation" : "user update";
+      showOperationOutcome(response.data || {}, operationId, context);
     } else {
       const confirmed = await confirmDialog({
         title: "Request operation reconciliation?",

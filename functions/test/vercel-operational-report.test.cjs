@@ -110,3 +110,146 @@ test("Vercel operational-report endpoint verifies revocation and serializes the 
     else delete require.cache[endpointPath];
   }
 });
+
+test("Vercel status check dispatches the authorized status callable and returns its latest result", async () => {
+  const backendPath = require.resolve(path.join(root, "api/_lib/backend.js"));
+  const endpointPath = require.resolve(path.join(root, "api/functions/[operation].js"));
+  const priorBackend = require.cache[backendPath];
+  const priorEndpoint = require.cache[endpointPath];
+  const latestStatus = {
+    operationId: "11111111-1111-4111-8111-111111111111",
+    state: "pending",
+    pendingReason: "retry_backoff",
+    nextAttemptAt: "2026-12-12T17:10:00.000Z"
+  };
+  let callableRequest;
+  let verifiedRevocation = false;
+
+  require.cache[backendPath] = {
+    id: backendPath,
+    filename: backendPath,
+    loaded: true,
+    exports: {
+      handlers: {
+        getAdminOperationStatus: {
+          __endpoint: { callableTrigger: {} },
+          async run(request) {
+            callableRequest = request;
+            return latestStatus;
+          }
+        }
+      },
+      getAuth() {
+        return {
+          async verifyIdToken(token, checkRevoked) {
+            assert.equal(token, "admin-id-token");
+            verifiedRevocation = checkRevoked;
+            return { uid: "admin-user" };
+          }
+        };
+      }
+    }
+  };
+  delete require.cache[endpointPath];
+
+  try {
+    const endpoint = require(endpointPath);
+    const response = {
+      headers: {},
+      status(code) { this.statusCode = code; return this; },
+      setHeader(name, value) { this.headers[name] = value; },
+      json(body) { this.body = body; return this; }
+    };
+    const rawRequest = {
+      method: "POST",
+      query: { operation: "getAdminOperationStatus" },
+      headers: { authorization: "Bearer admin-id-token" },
+      body: { data: { operationId: latestStatus.operationId } }
+    };
+
+    await endpoint(rawRequest, response);
+
+    assert.equal(verifiedRevocation, true);
+    assert.equal(callableRequest.data.operationId, latestStatus.operationId);
+    assert.equal(callableRequest.auth.uid, "admin-user");
+    assert.equal(callableRequest.rawRequest, rawRequest);
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.body, { data: latestStatus });
+  } finally {
+    if (priorBackend) require.cache[backendPath] = priorBackend;
+    else delete require.cache[backendPath];
+    if (priorEndpoint) require.cache[endpointPath] = priorEndpoint;
+    else delete require.cache[endpointPath];
+  }
+});
+
+test("Vercel callable keeps internal failures generic and logs safe backend diagnostics", async () => {
+  const backendPath = require.resolve(path.join(root, "api/_lib/backend.js"));
+  const endpointPath = require.resolve(path.join(root, "api/functions/[operation].js"));
+  const priorBackend = require.cache[backendPath];
+  const priorEndpoint = require.cache[endpointPath];
+  const secretText = "FIREBASE_PRIVATE_KEY=never-log-this administrator@example.test";
+  const backendError = Object.assign(new Error(secretText), { code: 9 });
+  const diagnostics = [];
+
+  require.cache[backendPath] = {
+    id: backendPath,
+    filename: backendPath,
+    loaded: true,
+    exports: {
+      handlers: {
+        getOperationalReport: {
+          __endpoint: { callableTrigger: {} },
+          async run() { throw backendError; }
+        }
+      },
+      getAuth() {
+        return {
+          async verifyIdToken() { return { uid: "report-user" }; }
+        };
+      }
+    }
+  };
+  delete require.cache[endpointPath];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
+
+  try {
+    const endpoint = require(endpointPath);
+    const response = {
+      headers: {},
+      setHeader(name, value) { this.headers[name] = value; },
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; }
+    };
+
+    await endpoint({
+      method: "POST",
+      query: { operation: "getOperationalReport" },
+      headers: { authorization: "Bearer test-id-token" },
+      body: { data: {} }
+    }, response);
+
+    assert.equal(response.statusCode, 500);
+    assert.deepEqual(response.body, {
+      error: { status: "internal", message: "The server could not complete the request." }
+    });
+    assert.equal(diagnostics.length, 1);
+    assert.deepEqual(diagnostics[0], [
+      "[FUW-CLMIS API] Callable failed",
+      {
+        operation: "getOperationalReport",
+        errorCode: "9",
+        errorCategory: "failed-precondition",
+        diagnosticMessage: "Firestore rejected a query or operation precondition; verify indexes and query requirements."
+      }
+    ]);
+    assert.equal(JSON.stringify(diagnostics).includes(secretText), false);
+  } finally {
+    console.error = originalConsoleError;
+    if (priorBackend) require.cache[backendPath] = priorBackend;
+    else delete require.cache[backendPath];
+    if (priorEndpoint) require.cache[endpointPath] = priorEndpoint;
+    else delete require.cache[endpointPath];
+  }
+});

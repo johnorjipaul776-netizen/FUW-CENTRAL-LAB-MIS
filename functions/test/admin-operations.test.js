@@ -65,6 +65,7 @@ const TEST_EXPORTS = `\nmodule.exports.__test = {
   reviewTestResult: exports.reviewTestResult,
   adminCreateUser: exports.adminCreateUser,
   getAdminOperationStatus: exports.getAdminOperationStatus,
+  getOperationalReport: exports.getOperationalReport,
   requestPasswordSetupEmail: exports.requestPasswordSetupEmail
 };\n`;
 
@@ -108,15 +109,16 @@ class DocumentReference {
 class QueryReference {
   constructor(database, name, filters = []) { this.database = database; this.name = name; this.filters = filters; }
   where(field, operator, value) {
-    assert.equal(operator, "==");
-    return new QueryReference(this.database, this.name, [...this.filters, [field, value]]);
+    assert.ok(operator === "==" || operator === "!=");
+    return new QueryReference(this.database, this.name, [...this.filters, [field, operator, value]]);
   }
   snapshot() {
     const prefix = `${this.name}/`;
     const docs = [];
     for (const [documentPath, data] of this.database.documents) {
       if (documentPath.startsWith(prefix) && !documentPath.slice(prefix.length).includes("/")
-        && this.filters.every(([field, value]) => data[field] === value)) {
+        && this.filters.every(([field, operator, value]) => Object.prototype.hasOwnProperty.call(data, field)
+          && (operator === "==" ? data[field] === value : data[field] !== value))) {
         const ref = new DocumentReference(this.database, documentPath);
         docs.push(new Snapshot(ref, data));
       }
@@ -124,6 +126,32 @@ class QueryReference {
     return { docs };
   }
   async get() { return this.snapshot(); }
+  count() {
+    return {
+      async get() {
+        const count = this.query.snapshot().docs.length;
+        return { data: () => ({ count }) };
+      },
+      query: this
+    };
+  }
+  aggregate(fields) {
+    const query = this;
+    return {
+      async get() {
+        if (query.database.aggregateError) throw query.database.aggregateError;
+        const docs = query.snapshot().docs.map(snapshot => snapshot.data());
+        const totals = {};
+        for (const [alias, field] of Object.entries(fields)) {
+          totals[alias] = docs.reduce((sum, data) =>
+            typeof data[field] === "number" && Number.isFinite(data[field])
+              ? sum + data[field]
+              : sum, 0);
+        }
+        return { data: () => totals };
+      }
+    };
+  }
 }
 
 const DELETE_FIELD = Symbol("delete-field");
@@ -177,9 +205,10 @@ class CollectionReference {
     return new DocumentReference(this.database, `${this.name}/${documentId}`);
   }
   where(field, operator, value) {
-    assert.equal(operator, "==");
     return new QueryReference(this.database, this.name).where(field, operator, value);
   }
+  count() { return new QueryReference(this.database, this.name).count(); }
+  aggregate(fields) { return new QueryReference(this.database, this.name).aggregate(fields); }
 }
 
 class MemoryFirestore {
@@ -188,6 +217,7 @@ class MemoryFirestore {
     this.autoId = 0;
     this.transactionQueue = Promise.resolve();
     this.failWritePath = null;
+    this.aggregateError = null;
   }
   doc(pathName) { return new DocumentReference(this, pathName); }
   collection(name) { return new CollectionReference(this, name); }
@@ -297,6 +327,7 @@ function makeHarness({ fetchResponses = [], webApiKey = "test-web-api-key" } = {
   class ControlledDate extends Date { static now() { return clock.now; } }
   const firestoreSdk = {
     getFirestore() { sdkCalls.getFirestore++; return db; },
+      AggregateField: { sum: field => field },
       FieldValue: {
         serverTimestamp: () => new Date(),
         delete: () => DELETE_FIELD
@@ -350,6 +381,81 @@ test("Functions initialize through modular Admin SDK entry points", () => {
   assert.equal(typeof harness.handlers.adminCreateUser, "function");
 });
 
+test("operational report authorizes an active administrator and filters invoice totals", async () => {
+  const { db, internals } = makeHarness();
+  db.seed(`users/${ADMIN_UID}`, { uid: ADMIN_UID, role: "administrator", status: "active" });
+  db.seed("invoices/issued", {
+    status: "issued", totalKobo: 1000, paidKobo: 300, balanceKobo: 700
+  });
+  db.seed("invoices/paid", {
+    status: "paid", totalKobo: 250, paidKobo: 250, balanceKobo: 0
+  });
+  db.seed("invoices/void", {
+    status: "void", totalKobo: 900, paidKobo: 0, balanceKobo: 900
+  });
+
+  const report = await internals.getOperationalReport({
+    auth: { uid: ADMIN_UID }, data: {}
+  });
+
+  assert.equal(report.generatedByRole, "administrator");
+  assert.equal(report.invoices, 3);
+  assert.equal(report.totalInvoicedKobo, 1250);
+  assert.equal(report.totalPaidKobo, 550);
+  assert.equal(report.totalOutstandingKobo, 700);
+});
+
+test("operational report rejects unauthenticated, inactive, and unauthorized users", async () => {
+  const { db, internals } = makeHarness();
+  db.seed("users/inactive-admin", { role: "administrator", status: "suspended" });
+  db.seed("users/student", { role: "student", status: "active" });
+
+  await assertCallableCode(internals.getOperationalReport({ auth: null, data: {} }), "unauthenticated");
+  await assertCallableCode(internals.getOperationalReport({
+    auth: { uid: "inactive-admin" }, data: {}
+  }), "permission-denied");
+  await assertCallableCode(internals.getOperationalReport({
+    auth: { uid: "student" }, data: {}
+  }), "permission-denied");
+});
+
+test("operational report returns zero totals for empty invoices and ignores missing or nonnumeric amounts", async () => {
+  const { db, internals } = makeHarness();
+  db.seed(`users/${ADMIN_UID}`, { uid: ADMIN_UID, role: "administrator", status: "active" });
+
+  const emptyReport = await internals.getOperationalReport({
+    auth: { uid: ADMIN_UID }, data: {}
+  });
+  assert.equal(emptyReport.invoices, 0);
+  assert.equal(emptyReport.totalInvoicedKobo, 0);
+  assert.equal(emptyReport.totalPaidKobo, 0);
+  assert.equal(emptyReport.totalOutstandingKobo, 0);
+
+  db.seed("invoices/missing", { status: "issued", totalKobo: 70 });
+  db.seed("invoices/nonnumeric", {
+    status: "issued", totalKobo: "bad", paidKobo: null, balanceKobo: {}
+  });
+  const report = await internals.getOperationalReport({
+    auth: { uid: ADMIN_UID }, data: {}
+  });
+
+  assert.equal(report.invoices, 2);
+  assert.equal(report.totalInvoicedKobo, 70);
+  assert.equal(report.totalPaidKobo, 0);
+  assert.equal(report.totalOutstandingKobo, 0);
+});
+
+test("operational report propagates Firestore aggregation failures", async () => {
+  const { db, internals } = makeHarness();
+  db.seed(`users/${ADMIN_UID}`, { uid: ADMIN_UID, role: "administrator", status: "active" });
+  const queryError = Object.assign(new Error("simulated Firestore query failure"), { code: 9 });
+  db.aggregateError = queryError;
+
+  await assert.rejects(internals.getOperationalReport({
+    auth: { uid: ADMIN_UID }, data: {}
+  }), error => error === queryError);
+});
+
 test("User Management displays separate account, role-sync and password-email states", () => {
   for (const message of [
     "Account created; role synchronization pending",
@@ -361,6 +467,8 @@ test("User Management displays separate account, role-sync and password-email st
     assert.ok(USERS_SOURCE.includes(message), `missing onboarding status message: ${message}`);
   }
   assert.match(USERS_SOURCE, /getAdminOperationStatusCall\(\{ operationId \}\)/);
+  assert.match(USERS_SOURCE, /data-operation-context="\$\{context\}"/);
+  assert.match(USERS_SOURCE, /button\.dataset\.operationContext === "account_creation" \? "account creation" : "user update"/);
   assert.match(USERS_SOURCE, /Another administrator operation is being processed/);
 });
 
@@ -583,7 +691,52 @@ test("operation status checks report an active worker without competing for its 
   assert.equal(status.state, "pending");
   assert.equal(status.workerBusy, true);
   assert.equal(status.workerProcessed, 0);
+  assert.equal(status.pendingReason, "worker_busy");
+  assert.equal(status.workerLeaseExpiresAt, new Date(clock.now + 60_000).toISOString());
   assert.equal(auth.claimWrites, 0);
+});
+
+test("status checks expose retry backoff and log the Auth failure stage without sensitive details", async () => {
+  const { db, auth, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedOperation(db);
+  seedAuth(auth);
+  const privateDetails = "service-account-private-key admin@example.test";
+  auth.setCustomUserClaims = async () => {
+    const error = new Error(privateDetails);
+    error.code = "auth/insufficient-permission";
+    throw error;
+  };
+  const diagnostics = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
+
+  let status;
+  try {
+    status = await internals.getAdminOperationStatus({
+      auth: { uid: ADMIN_UID },
+      data: { operationId: OPERATION_ID }
+    });
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  const operation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
+  assert.equal(status.state, "pending");
+  assert.equal(status.pendingReason, "retry_backoff");
+  assert.ok(Date.parse(status.nextAttemptAt) > Date.now());
+  assert.equal(operation.lastErrorCode, "auth/insufficient-permission");
+  assert.match(operation.lastError, /service-account permissions/);
+  assert.equal(operation.lastError.includes(privateDetails), false);
+  assert.equal(JSON.stringify(diagnostics).includes(privateDetails), false);
+  assert.equal(diagnostics[0][0], "[FUW-CLMIS] Admin operation failed");
+  assert.deepEqual(JSON.parse(JSON.stringify(diagnostics[0][1])), {
+    event: "admin_operation_stage_failed",
+    operationId: OPERATION_ID,
+    stage: "auth_set_custom_claims",
+    errorCode: "auth/insufficient-permission",
+    attempt: 1
+  });
 });
 
 test("operation status checks preserve authorization and report safe failure causes", async () => {
@@ -838,6 +991,39 @@ test("adminCreateUser still rejects non-administrators before creating an Auth u
     rawRequest: { ip: "203.0.113.10", headers: {} }
   }), "permission-denied");
   assert.equal(fetchCalls.length, 0);
+});
+
+test("adminCreateUser logs only a safe stage when Firebase Auth account creation fails", async () => {
+  const { db, auth, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  const sensitiveDetails = "private-key-material new-user@example.test";
+  auth.createUser = async () => {
+    const error = new Error(sensitiveDetails);
+    error.code = "auth/internal-error";
+    throw error;
+  };
+  const diagnostics = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
+
+  try {
+    await assertCallableCode(internals.adminCreateUser({
+      auth: { uid: ADMIN_UID },
+      data: {
+        email: "new-user@example.test", displayName: "New User", role: "technician",
+        staffId: "", department: ""
+      }
+    }), "internal");
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0][1].stage, "auth_account_creation");
+  assert.equal(diagnostics[0][1].errorCode, "auth/internal-error");
+  assert.equal(JSON.stringify(diagnostics).includes(sensitiveDetails), false);
+  assert.equal(db.count("users"), 2);
+  assert.equal(auth.users.size, 0);
 });
 
 test("unchanged role/status requests and duplicate email creation do not duplicate records", async () => {
