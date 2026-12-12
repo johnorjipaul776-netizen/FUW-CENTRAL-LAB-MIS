@@ -470,6 +470,10 @@ test("User Management displays separate account, role-sync and password-email st
   assert.match(USERS_SOURCE, /data-operation-context="\$\{context\}"/);
   assert.match(USERS_SOURCE, /button\.dataset\.operationContext === "account_creation" \? "account creation" : "user update"/);
   assert.match(USERS_SOURCE, /Another administrator operation is being processed/);
+  assert.match(USERS_SOURCE, /earlier operation for this account is still waiting/);
+  assert.match(USERS_SOURCE, /new Date\(result\.nextAttemptAt\)\.toLocaleString\(\)/);
+  assert.match(USERS_SOURCE, /Diagnostic: \$\{esc\(result\.errorStage\)\}/);
+  assert.match(USERS_SOURCE, /Automatic retries are disabled to prevent duplicate emails/);
 });
 
 test("Firebase Admin key normalization accepts multiline PEM with CRLF and surrounding whitespace", () => {
@@ -697,7 +701,7 @@ test("operation status checks report an active worker without competing for its 
 });
 
 test("status checks expose retry backoff and log the Auth failure stage without sensitive details", async () => {
-  const { db, auth, internals } = makeHarness();
+  const { db, auth, clock, internals } = makeHarness();
   seedAdminAndTarget(db);
   seedOperation(db);
   seedAuth(auth);
@@ -724,7 +728,7 @@ test("status checks expose retry backoff and log the Auth failure stage without 
   const operation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
   assert.equal(status.state, "pending");
   assert.equal(status.pendingReason, "retry_backoff");
-  assert.ok(Date.parse(status.nextAttemptAt) > Date.now());
+  assert.equal(status.nextAttemptAt, new Date(clock.now + 30_000).toISOString());
   assert.equal(operation.lastErrorCode, "auth/insufficient-permission");
   assert.match(operation.lastError, /service-account permissions/);
   assert.equal(operation.lastError.includes(privateDetails), false);
@@ -733,10 +737,217 @@ test("status checks expose retry backoff and log the Auth failure stage without 
   assert.deepEqual(JSON.parse(JSON.stringify(diagnostics[0][1])), {
     event: "admin_operation_stage_failed",
     operationId: OPERATION_ID,
+    jobType: "operation",
     stage: "auth_set_custom_claims",
     errorCode: "auth/insufficient-permission",
     attempt: 1
   });
+});
+
+test("operation completion Firestore writes report their exact failure stage and retry in UTC", async () => {
+  const { db, auth, clock, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedOperation(db);
+  seedAuth(auth);
+  const diagnostics = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
+  auth.revokeRefreshTokens = async () => {
+    db.failWritePath = `adminOperations/${OPERATION_ID}`;
+  };
+
+  let status;
+  try {
+    status = await internals.getAdminOperationStatus({
+      auth: { uid: ADMIN_UID },
+      data: { operationId: OPERATION_ID }
+    });
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  const operation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
+  assert.equal(status.state, "pending");
+  assert.equal(status.pendingReason, "retry_backoff");
+  assert.equal(status.nextAttemptAt, new Date(clock.now + 30_000).toISOString());
+  assert.equal(operation.state, "pending");
+  assert.equal(operation.lastErrorCode, "unknown");
+  assert.equal(operation.lastErrorStage, "firestore_operation_completion");
+  assert.equal(status.errorCode, "unknown");
+  assert.equal(status.errorStage, "firestore_operation_completion");
+  assert.equal(diagnostics[0][1].stage, "firestore_operation_completion");
+  assert.equal(diagnostics[0][1].errorCode, "unknown");
+});
+
+test("custom-claims verification failures identify the second Auth lookup and remain retryable", async () => {
+  const { db, auth, clock, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedOperation(db);
+  seedAuth(auth);
+  const getUser = auth.getUser.bind(auth);
+  let lookups = 0;
+  auth.getUser = async uid => {
+    lookups++;
+    if (lookups === 2) {
+      const error = new Error("sensitive Auth response details");
+      error.code = "auth/internal-error";
+      throw error;
+    }
+    return getUser(uid);
+  };
+  const diagnostics = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
+
+  let status;
+  try {
+    status = await internals.getAdminOperationStatus({
+      auth: { uid: ADMIN_UID },
+      data: { operationId: OPERATION_ID }
+    });
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  const operation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
+  assert.equal(lookups, 2);
+  assert.equal(status.state, "pending");
+  assert.equal(status.nextAttemptAt, new Date(clock.now + 30_000).toISOString());
+  assert.equal(operation.lastErrorCode, "auth/internal-error");
+  assert.equal(operation.lastErrorStage, "auth_verify_claims");
+  assert.equal(status.errorCode, "auth/internal-error");
+  assert.equal(status.errorStage, "auth_verify_claims");
+  assert.equal(diagnostics[0][1].stage, "auth_verify_claims");
+  assert.equal(diagnostics[0][1].errorCode, "auth/internal-error");
+  assert.equal(JSON.stringify(diagnostics).includes("sensitive Auth response details"), false);
+});
+
+test("expired worker leases are identified when an operation failure cannot be persisted", async () => {
+  const { db, auth, clock, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedOperation(db);
+  seedAuth(auth);
+  auth.setCustomUserClaims = async () => {
+    db.seed("system/adminOperationWorker", {
+      ownerId: "expired-worker",
+      generation: 1,
+      leaseExpiresAt: new FakeTimestamp(clock.now - 1)
+    });
+    const error = new Error("private Auth failure details");
+    error.code = "auth/internal-error";
+    throw error;
+  };
+  const diagnostics = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
+
+  let status;
+  try {
+    status = await internals.getAdminOperationStatus({
+      auth: { uid: ADMIN_UID },
+      data: { operationId: OPERATION_ID }
+    });
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  const operation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
+  assert.equal(status.state, "pending");
+  assert.equal(status.pendingReason, "failure_persist_failed");
+  assert.equal(operation.attempts, 1);
+  assert.equal(operation.nextAttemptAt, undefined);
+  assert.ok(diagnostics.some((entry) => entry[1].stage === "firestore_operation_failure_not_applied"));
+  assert.equal(JSON.stringify(diagnostics).includes("private Auth failure details"), false);
+});
+
+test("reconciliation failures log the original operation id and distinguish the reconciliation job", async () => {
+  const { db, auth, clock, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  auth.setCustomUserClaims = async () => {
+    const error = new Error("sensitive exception text");
+    error.code = "auth/insufficient-permission";
+    throw error;
+  };
+  db.seed(`adminReconciliations/${TARGET_UID}`, {
+    targetUid: TARGET_UID,
+    operationId: OPERATION_ID,
+    version: 1,
+    requestedProfileSequence: 7,
+    includeDisabled: false,
+    state: "pending",
+    attempts: 0,
+    manualRetryCount: 0,
+    requestedAt: new Date()
+  });
+  const diagnostics = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
+
+  try { await internals.drainAdminOperations(); }
+  finally { console.error = originalConsoleError; }
+
+  const signal = (await db.doc(`adminReconciliations/${TARGET_UID}`).get()).data();
+  assert.equal(signal.state, "pending");
+  assert.equal(signal.attempts, 1);
+  assert.equal(signal.nextAttemptAt.toMillis(), clock.now + 30_000);
+  assert.equal(diagnostics[0][1].operationId, OPERATION_ID);
+  assert.equal(diagnostics[0][1].jobType, "reconciliation");
+  assert.equal(diagnostics[0][1].stage, "auth_set_custom_claims");
+  assert.equal(diagnostics[0][1].errorCode, "auth/insufficient-permission");
+  assert.equal(JSON.stringify(diagnostics).includes("sensitive exception text"), false);
+});
+
+test("a later same-user operation reports the earlier operation that blocks queue ordering", async () => {
+  const { db, auth, clock, internals } = makeHarness();
+  const laterOperationId = "22222222-2222-4222-8222-222222222222";
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  seedOperation(db, { state: "pending" });
+  await db.doc(`adminOperations/${OPERATION_ID}`).update({
+    sequence: 6,
+    nextAttemptAt: new FakeTimestamp(clock.now + 60_000)
+  });
+  db.seed("adminOperations/33333333-3333-4333-8333-333333333333", {
+    operationId: "33333333-3333-4333-8333-333333333333",
+    sequence: 5,
+    targetUid: "another-user-uid",
+    type: "role",
+    state: "pending",
+    attempts: 1,
+    manualRetryCount: 0,
+    nextAttemptAt: new FakeTimestamp(clock.now + 15_000),
+    actorUid: ADMIN_UID,
+    createdAt: new Date(),
+    updatedAt: new Date()
+  });
+  db.seed(`adminOperations/${laterOperationId}`, {
+    operationId: laterOperationId,
+    sequence: 7,
+    targetUid: TARGET_UID,
+    type: "role",
+    from: "researcher",
+    to: "scientist",
+    state: "pending",
+    attempts: 0,
+    manualRetryCount: 0,
+    nextAttemptAt: new FakeTimestamp(clock.now + 30_000),
+    actorUid: ADMIN_UID,
+    createdAt: new Date(),
+    updatedAt: new Date()
+  });
+
+  const status = await internals.getAdminOperationStatus({
+    auth: { uid: ADMIN_UID },
+    data: { operationId: laterOperationId }
+  });
+
+  assert.equal(status.operationId, laterOperationId);
+  assert.equal(status.state, "pending");
+  assert.equal(status.workerProcessed, 0);
+  assert.equal(status.pendingReason, "sequence_blocked");
+  assert.equal(status.nextEligibleAt, new Date(clock.now + 60_000).toISOString());
+  assert.equal(status.nextAttemptAt, new Date(clock.now + 60_000).toISOString());
 });
 
 test("operation status checks preserve authorization and report safe failure causes", async () => {
@@ -749,24 +960,36 @@ test("operation status checks preserve authorization and report safe failure cau
     error.code = "auth/insufficient-permission";
     throw error;
   };
+  const diagnostics = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
 
-  await assertCallableCode(internals.getAdminOperationStatus({
-    auth: { uid: TARGET_UID },
-    data: { operationId: OPERATION_ID }
-  }), "permission-denied");
-  assert.equal((await db.doc(`adminOperations/${OPERATION_ID}`).get()).data().state, "pending");
-  assert.equal(auth.claimWrites, 0);
+  let status;
+  try {
+    await assertCallableCode(internals.getAdminOperationStatus({
+      auth: { uid: TARGET_UID },
+      data: { operationId: OPERATION_ID }
+    }), "permission-denied");
+    assert.equal((await db.doc(`adminOperations/${OPERATION_ID}`).get()).data().state, "pending");
+    assert.equal(auth.claimWrites, 0);
 
-  const status = await internals.getAdminOperationStatus({
-    auth: { uid: ADMIN_UID },
-    data: { operationId: OPERATION_ID }
-  });
+    status = await internals.getAdminOperationStatus({
+      auth: { uid: ADMIN_UID },
+      data: { operationId: OPERATION_ID }
+    });
+  } finally {
+    console.error = originalConsoleError;
+  }
   const operation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
   assert.equal(status.state, "pending");
   assert.match(status.errorSummary, /Vercel service-account permissions/);
   assert.equal(status.errorSummary.includes("private credential detail"), false);
   assert.equal(operation.lastError.includes("private credential detail"), false);
   assert.equal(operation.lastErrorCode, "auth/insufficient-permission");
+  assert.equal(operation.lastErrorStage, "auth_user_lookup");
+  assert.equal(diagnostics[0][1].stage, "auth_user_lookup");
+  assert.equal(diagnostics[0][1].errorCode, "auth/insufficient-permission");
+  assert.equal(JSON.stringify(diagnostics).includes("private credential detail"), false);
 });
 
 test("a worker failure after mutating Auth leaves a durable signal for later recovery", async () => {
@@ -785,9 +1008,41 @@ test("a worker failure after mutating Auth leaves a durable signal for later rec
 
   await internals.drainAdminOperations();
   const recoveredSignal = (await db.doc(`adminReconciliations/${TARGET_UID}`).get()).data();
+  const recoveredOperation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
   assert.equal(recoveredSignal.state, "synchronized", JSON.stringify(recoveredSignal));
+  assert.equal(recoveredOperation.state, "synchronized");
+  assert.equal(recoveredOperation.synchronizedProfileSequence, 7);
   assert.equal(recoveredSignal.manualRetryCount, 0);
   assert.equal(auth.users.get(TARGET_UID).customClaims.unrelatedClaim, "preserved");
+});
+
+test("reconciliation recovery completes the linked provisioning operation before sending setup email", async () => {
+  const { db, auth, fetchCalls, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  auth.failAfterNextClaimWrite = true;
+  const created = await internals.adminCreateUser({
+    auth: { uid: ADMIN_UID },
+    data: {
+      email: "recovered-user@example.invalid", displayName: "Recovered User",
+      role: "technician", staffId: "", department: ""
+    },
+    rawRequest: { ip: "203.0.113.15", headers: {} }
+  });
+
+  assert.equal(created.roleSynchronizationStatus, "pending");
+  assert.equal(created.passwordSetupEmailStatus, "pending");
+  assert.equal(fetchCalls.length, 0);
+
+  await internals.drainAdminOperations();
+
+  const operation = (await db.doc(`adminOperations/${created.operationId}`).get()).data();
+  const profile = (await db.doc(`users/${created.uid}`).get()).data();
+  const emailOperation = (await db.doc(`passwordSetupEmailOperations/${created.uid}`).get()).data();
+  assert.equal(operation.state, "synchronized");
+  assert.equal(profile.passwordSetupEmailStatus, "accepted");
+  assert.equal(emailOperation.state, "accepted");
+  assert.equal(fetchCalls.length, 1);
 });
 
 test("user creation sends Firebase's password reset email for the provisioned account without exposing action data", async () => {
@@ -838,7 +1093,7 @@ test("user creation sends Firebase's password reset email for the provisioned ac
 
 test("Firebase email request failures are retryable and the scheduled worker retries without duplicating accepted requests", async () => {
   const { db, auth, clock, fetchCalls, internals } = makeHarness({
-    fetchResponses: [{ ok: false, status: 503 }, { ok: true, status: 200 }]
+    fetchResponses: [{ ok: false, status: 429 }, { ok: true, status: 200 }]
   });
   seedAdminAndTarget(db);
   seedAuth(auth);
@@ -875,6 +1130,73 @@ test("Firebase email request failures are retryable and the scheduled worker ret
   assert.equal(duplicate.passwordSetupEmailStatus, "accepted");
   assert.equal(duplicate.alreadyRequested, true);
   assert.equal(fetchCalls.length, 2);
+});
+
+test("uncertain or stale email requests are not retried to avoid duplicate setup emails", async () => {
+  const { db, auth, clock, fetchCalls, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  const created = await internals.adminCreateUser({
+    auth: { uid: ADMIN_UID },
+    data: {
+      email: "uncertain-email@example.invalid", displayName: "Uncertain Email",
+      role: "technician", staffId: "", department: ""
+    },
+    rawRequest: { ip: "203.0.113.16", headers: {} }
+  });
+  assert.equal(created.passwordSetupEmailStatus, "accepted");
+  assert.equal(fetchCalls.length, 1);
+
+  const emailRef = db.doc(`passwordSetupEmailOperations/${created.uid}`);
+  const currentEmail = (await emailRef.get()).data();
+  await emailRef.update({
+    state: "sending",
+    requestIp: "203.0.113.16",
+    attemptStartedAt: new FakeTimestamp(clock.now - 10 * 60 * 1000 - 1)
+  });
+  await db.doc(`users/${created.uid}`).update({ passwordSetupEmailStatus: "pending" });
+
+  await internals.drainAdminOperations();
+
+  const failedEmail = (await emailRef.get()).data();
+  const profile = (await db.doc(`users/${created.uid}`).get()).data();
+  assert.equal(failedEmail.state, "failed");
+  assert.equal(failedEmail.failureCode, "request_outcome_unknown");
+  assert.equal(failedEmail.retryable, false);
+  assert.equal(Object.hasOwn(failedEmail, "requestIp"), false);
+  assert.equal(profile.passwordSetupEmailFailureCode, "request_outcome_unknown");
+  assert.equal(fetchCalls.length, 1);
+
+  const retryResult = await internals.requestPasswordSetupEmail({
+    auth: { uid: ADMIN_UID },
+    data: { uid: created.uid, operationId: created.operationId },
+    rawRequest: { ip: "203.0.113.16", headers: {} }
+  });
+  assert.equal(retryResult.passwordSetupEmailStatus, "failed");
+  assert.equal(retryResult.passwordSetupEmailManualRetryAvailable, false);
+  assert.equal(retryResult.alreadyRequested, true);
+  assert.equal(fetchCalls.length, 1);
+});
+
+test("a Firebase server error leaves the email request outcome unknown rather than retrying", async () => {
+  const { db, auth, fetchCalls, internals } = makeHarness({
+    fetchResponses: [{ ok: false, status: 503 }]
+  });
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  const created = await internals.adminCreateUser({
+    auth: { uid: ADMIN_UID },
+    data: {
+      email: "server-error-email@example.invalid", displayName: "Server Error",
+      role: "technician", staffId: "", department: ""
+    },
+    rawRequest: { ip: "203.0.113.17", headers: {} }
+  });
+  assert.equal(created.passwordSetupEmailStatus, "failed");
+  assert.equal(created.passwordSetupEmailFailureCode, "request_outcome_unknown");
+  assert.equal(created.passwordSetupEmailRetryable, false);
+  assert.equal(created.passwordSetupEmailManualRetryAvailable, false);
+  assert.equal(fetchCalls.length, 1);
 });
 
 test("missing Web API key fails closed without sending or exposing password setup data", async () => {

@@ -183,6 +183,72 @@ test("Vercel status check dispatches the authorized status callable and returns 
   }
 });
 
+test("protected Vercel recovery endpoint logs only the worker stage and sanitized error code", async () => {
+  const backendPath = require.resolve(path.join(root, "api/_lib/backend.js"));
+  const endpointPath = require.resolve(path.join(root, "api/cron/reconcile-admin-operations.js"));
+  const priorBackend = require.cache[backendPath];
+  const priorEndpoint = require.cache[endpointPath];
+  const priorSecret = process.env.CRON_SECRET;
+  const secretText = "service-account-private-key never-log-this";
+  const diagnostics = [];
+  let calls = 0;
+  require.cache[backendPath] = {
+    id: backendPath,
+    filename: backendPath,
+    loaded: true,
+    exports: {
+      handlers: {
+        reconcileAdminOperations: {
+          async run() {
+            calls++;
+            throw Object.assign(new Error(secretText), {
+              code: "firestore/permission-denied",
+              adminOperationStage: "firestore_operation_queue_read"
+            });
+          }
+        }
+      }
+    }
+  };
+  process.env.CRON_SECRET = "test-cron-secret";
+  delete require.cache[endpointPath];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
+
+  try {
+    const endpoint = require(endpointPath);
+    const response = {
+      headers: {},
+      setHeader(name, value) { this.headers[name] = value; },
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; }
+    };
+
+    await endpoint({ method: "POST", headers: { authorization: "Bearer wrong" } }, response);
+    assert.equal(response.statusCode, 401);
+    assert.equal(calls, 0);
+
+    await endpoint({ method: "POST", headers: { authorization: "Bearer test-cron-secret" } }, response);
+    assert.equal(response.statusCode, 500);
+    assert.deepEqual(response.body, { error: "Admin operation reconciliation failed." });
+    assert.deepEqual(diagnostics[0][1], {
+      event: "admin_operation_recovery_failed",
+      stage: "firestore_operation_queue_read",
+      errorCode: "firestore/permission-denied"
+    });
+    assert.equal(JSON.stringify(diagnostics).includes(secretText), false);
+    assert.equal(JSON.stringify(diagnostics).includes("test-cron-secret"), false);
+  } finally {
+    console.error = originalConsoleError;
+    if (priorSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = priorSecret;
+    if (priorBackend) require.cache[backendPath] = priorBackend;
+    else delete require.cache[backendPath];
+    if (priorEndpoint) require.cache[endpointPath] = priorEndpoint;
+    else delete require.cache[endpointPath];
+  }
+});
+
 test("Vercel callable keeps internal failures generic and logs safe backend diagnostics", async () => {
   const backendPath = require.resolve(path.join(root, "api/_lib/backend.js"));
   const endpointPath = require.resolve(path.join(root, "api/functions/[operation].js"));
@@ -239,6 +305,7 @@ test("Vercel callable keeps internal failures generic and logs safe backend diag
       "[FUW-CLMIS API] Callable failed",
       {
         operation: "getOperationalReport",
+        stage: "request_handler",
         errorCode: "9",
         errorCategory: "failed-precondition",
         diagnosticMessage: "Firestore rejected a query or operation precondition; verify indexes and query requirements."

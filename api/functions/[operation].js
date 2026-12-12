@@ -1,3 +1,5 @@
+"use strict";
+
 const { handlers, getAuth } = require("../_lib/backend.js");
 
 const HTTP_STATUS = Object.freeze({
@@ -32,6 +34,40 @@ function sendError(res, status, code, message, details) {
   const error = { status: code, message };
   if (details !== undefined) error.details = details;
   res.status(status).json({ error });
+}
+
+function backendErrorDiagnostic(error) {
+  const rawCode = error && error.code;
+  const errorCode = typeof rawCode === "number" && Number.isInteger(rawCode)
+    ? String(rawCode)
+    : typeof rawCode === "string" && /^[a-z0-9][a-z0-9_./-]{0,79}$/i.test(rawCode)
+      ? rawCode
+      : "unknown";
+  const normalizedCode = errorCode.toLowerCase();
+  const diagnostic = (category, message) => ({ errorCode, category, message });
+
+  if (["7", "permission-denied", "firestore/permission-denied", "auth/insufficient-permission"].includes(normalizedCode)) {
+    return diagnostic("permission-denied", "Firebase denied a backend operation; verify the service account's Firestore and Authentication permissions.");
+  }
+  if (["9", "failed-precondition", "firestore/failed-precondition"].includes(normalizedCode)) {
+    return diagnostic("failed-precondition", "Firestore rejected a query or operation precondition; verify indexes and query requirements.");
+  }
+  if (["8", "resource-exhausted"].includes(normalizedCode)) {
+    return diagnostic("resource-exhausted", "A Firebase service resource or quota limit was reached.");
+  }
+  if (["4", "deadline-exceeded"].includes(normalizedCode)) {
+    return diagnostic("deadline-exceeded", "A Firebase service request exceeded its deadline.");
+  }
+  if (["14", "unavailable"].includes(normalizedCode)) {
+    return diagnostic("unavailable", "A Firebase service is temporarily unavailable.");
+  }
+  if (normalizedCode.startsWith("auth/")) {
+    return diagnostic("firebase-authentication", "Firebase Authentication rejected a backend operation.");
+  }
+  if (normalizedCode.startsWith("firestore/")) {
+    return diagnostic("firestore", "Firestore rejected a backend operation; verify database access, indexes, and query requirements.");
+  }
+  return diagnostic("unclassified", "An unclassified backend error occurred; raw exception details were suppressed.");
 }
 
 module.exports = async function callableApi(req, res) {
@@ -80,10 +116,16 @@ module.exports = async function callableApi(req, res) {
       ? error.message
       : "The server could not complete the request.";
     if (code === "internal") {
+      const diagnostic = backendErrorDiagnostic(error);
+      const rawStage = error && error.adminOperationStage;
+      const stage = typeof rawStage === "string" && /^[a-z][a-z0-9_]{0,59}$/.test(rawStage)
+        ? rawStage : "request_handler";
       console.error("[FUW-CLMIS API] Callable failed", {
         operation,
-        code,
-        message: error && error.message ? error.message : String(error)
+        stage,
+        errorCode: diagnostic.errorCode,
+        errorCategory: diagnostic.category,
+        diagnosticMessage: diagnostic.message
       });
     }
     return sendError(res, HTTP_STATUS[code], code, message, code === "internal" ? undefined : error.details);

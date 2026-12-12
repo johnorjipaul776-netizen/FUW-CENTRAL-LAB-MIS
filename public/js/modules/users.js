@@ -179,6 +179,11 @@ function currentAuthStatusLabel(status) {
   return labels[status] || labels.unknown;
 }
 
+function operationDiagnostic(result) {
+  if (typeof result.errorStage !== "string" || typeof result.errorCode !== "string") return "";
+  return ` Diagnostic: ${esc(result.errorStage)} (${esc(result.errorCode)}).`;
+}
+
 function emailFailureMessage(code) {
   const messages = {
     status_unavailable: "The account was created, but the password-email status record could not be read. Check the email-request status before retrying.",
@@ -188,6 +193,7 @@ function emailFailureMessage(code) {
     account_unavailable: "The provisioned Firebase Authentication account could not be found.",
     account_mismatch: "The provisioned Firebase account email no longer matches the onboarding request.",
     temporary_service_failure: "Firebase temporarily could not accept the email request. Check status again after the retry delay.",
+    request_outcome_unknown: "Firebase may have accepted the email, but the response could not be confirmed. Automatic retries are disabled to prevent duplicate emails; verify with the user before further action.",
     attempt_limit_reached: "Automatic email retries are exhausted. Review Firebase configuration before using the bounded administrator retry.",
     request_rejected: "Firebase rejected the email request. Review Firebase Authentication email-action settings and the backend configuration."
   };
@@ -284,7 +290,7 @@ function showOperationOutcome(result, operationId, actionLabel) {
     const defaultDescription = actionLabel === "account creation"
       ? "The account and profile were created, but role synchronization needs reconciliation. Request a bounded retry or escalate for manual review."
       : `The ${actionLabel} was accepted, but Authentication synchronization needs reconciliation. Request a bounded retry or escalate for manual review.`;
-    const description = result.errorSummary || defaultDescription;
+    const description = `${result.errorSummary || defaultDescription}${operationDiagnostic(result)}`;
     createMessage.innerHTML = `${alertBox("warning", title, description)}
       <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">
         ${statusButton}
@@ -310,6 +316,16 @@ function showOperationOutcome(result, operationId, actionLabel) {
           : ""}. Check again after it expires.`
         : result.pendingReason === "retry_backoff"
           ? "The operation is waiting for its bounded retry delay."
+          : result.pendingReason === "sequence_blocked"
+            ? `An earlier operation for this account is still waiting${result.nextEligibleAt && Number.isFinite(Date.parse(result.nextEligibleAt))
+              ? ` until ${new Date(result.nextEligibleAt).toLocaleString()}`
+              : ""}; later operations remain queued to preserve order.`
+          : result.pendingReason === "reconciliation_retry_backoff"
+            ? "A reconciliation job is waiting for its bounded retry delay."
+          : result.pendingReason === "failure_persist_failed"
+            ? "The worker could not persist its failure status. Check Vercel logs for the failure-persist stage before retrying."
+          : result.pendingReason === "worker_stage_failed"
+            ? "The worker failed before completing the status check. Check Vercel logs for the reported backend stage."
           : result.pendingReason === "not_processed"
             ? "The worker did not process this operation during the check. Review the backend diagnostic log for its stage."
             : result.pendingReason === "worker_processed_other_operation"
@@ -317,7 +333,7 @@ function showOperationOutcome(result, operationId, actionLabel) {
             : result.workerBusy ? "Another administrator operation is being processed; check again shortly." : "",
       result.workerErrorSummary || result.errorSummary || ""
     ].filter(Boolean).join(" ");
-    const description = `${defaultDescription}${workerStatus ? ` ${workerStatus}` : ""}${retryAt}`;
+    const description = `${defaultDescription}${workerStatus ? ` ${workerStatus}` : ""}${retryAt}${operationDiagnostic(result)}`;
     createMessage.innerHTML = `${alertBox("info", title, description)}
       <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${statusButton}</div>`;
     return;

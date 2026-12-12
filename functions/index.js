@@ -2656,7 +2656,7 @@ async function enqueueUserChange(req, { uid, field, value, action, actorRole }) 
   const profileRef = db.doc(`users/${uid}`);
   let result;
 
-  await db.runTransaction(async tx => {
+  await runAdminOperationStage("firestore_user_change_enqueue", () => db.runTransaction(async tx => {
     const profileSnap = await tx.get(profileRef);
     if (!profileSnap.exists) throw new HttpsError("not-found", "User not found.");
     const profileData = profileSnap.data();
@@ -2700,7 +2700,7 @@ async function enqueueUserChange(req, { uid, field, value, action, actorRole }) 
       from: oldValue, to: value, operationId, sequence
     }, actorRole));
     result = { unchanged: false, operationId, sequence, state: nextState };
-  });
+  }));
   return result;
 }
 
@@ -2742,19 +2742,57 @@ async function activeOperationLeaseExpiry() {
 }
 
 function stagedOperationError(error, stage) {
+  if (typeof error?.adminOperationStage === "string") return error;
   const staged = new Error("Firebase Authentication synchronization failed.");
-  if (typeof error?.code === "string") staged.code = error.code;
+  if (typeof error?.code === "string" || (typeof error?.code === "number" && Number.isInteger(error.code))) {
+    staged.code = error.code;
+  }
   staged.adminOperationStage = stage;
   return staged;
 }
 
-function logAdminOperationFailure(operationId, stage, error, attempt) {
+async function runAdminOperationStage(stage, action) {
+  try { return await action(); }
+  catch (error) { throw stagedOperationError(error, stage); }
+}
+
+function diagnosticErrorCode(error) {
+  const code = error?.code;
+  if (typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 16) return String(code);
+  if (typeof code === "string"
+    && (/^(auth|app|firestore|functions)\/[a-z0-9-]{1,60}$/i.test(code)
+      || /^(0|[1-9]|1[0-6])$/.test(code)
+      || [
+        "aborted", "already-exists", "cancelled", "data-loss", "deadline-exceeded",
+        "failed-precondition", "internal", "invalid-argument", "not-found",
+        "out-of-range", "permission-denied", "resource-exhausted", "unauthenticated",
+        "unavailable", "unimplemented", "unknown", "worker_lease_lost",
+        "auth/state-mismatch", "request_outcome_unknown", "configuration_missing",
+        "request_context_missing", "account_unavailable", "account_mismatch",
+        "temporary_service_failure", "email_action_not_enabled", "request_rejected",
+        "attempt_limit_reached", "request_failed", "invalid-operation-record",
+        "invalid-reconciliation-record"
+      ].includes(code))) return code;
+  return "unknown";
+}
+
+function diagnosticOperationStage(error) {
+  const stage = error?.adminOperationStage;
+  return typeof stage === "string" && /^[a-z][a-z0-9_]{0,59}$/.test(stage)
+    ? stage : "unknown";
+}
+
+function logAdminOperationFailure(operationId, stage, error, attempt, jobType) {
+  const safeStage = typeof stage === "string" && /^[a-z][a-z0-9_]{0,59}$/.test(stage)
+    ? stage : "unknown";
   console.error("[FUW-CLMIS] Admin operation failed", {
     event: "admin_operation_stage_failed",
     operationId: typeof operationId === "string" && OPERATION_ID_RE.test(operationId)
       ? operationId : "unknown",
-    stage,
-    errorCode: operationFailureCode(error),
+    jobType: ["operation", "reconciliation", "password_setup_email"].includes(jobType)
+      ? jobType : safeStage.startsWith("reconciliation_") ? "reconciliation" : "operation",
+    stage: safeStage,
+    errorCode: diagnosticErrorCode(error),
     ...(Number.isSafeInteger(attempt) ? { attempt } : {})
   });
 }
@@ -2769,7 +2807,7 @@ function profileSequence(data) {
 async function signalLateAuthWrite(operation, ownerId, generation) {
   const profileRef = db.doc(`users/${operation.targetUid}`);
   const signalRef = reconciliationCollection().doc(operation.targetUid);
-  await db.runTransaction(async tx => {
+  await runAdminOperationStage("firestore_late_auth_reconciliation_signal", () => db.runTransaction(async tx => {
     const [profileSnap, signalSnap] = await Promise.all([tx.get(profileRef), tx.get(signalRef)]);
     if (!profileSnap.exists) throw new Error("cannot queue reconciliation for a missing profile");
     const currentSignal = signalSnap.exists ? signalSnap.data() : {};
@@ -2822,9 +2860,11 @@ async function signalLateAuthWrite(operation, ownerId, generation) {
       signalRequestedByWorker: ownerId,
       requestedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
-      ...(currentSignal.lastError ? { lastError: currentSignal.lastError } : {})
+      ...(currentSignal.lastError ? { lastError: currentSignal.lastError } : {}),
+      ...(currentSignal.lastErrorCode ? { lastErrorCode: currentSignal.lastErrorCode } : {}),
+      ...(currentSignal.lastErrorStage ? { lastErrorStage: currentSignal.lastErrorStage } : {})
     });
-  });
+  }));
 }
 
 // Write a durable dirty marker before each Auth mutation. The marker is deliberately
@@ -2842,7 +2882,7 @@ async function prepareAuthMutation(operation, ownerId, generation, expectedProfi
       || lockSnap.data().leaseExpiresAt.toMillis() <= Date.now()) {
       throw new Error("operation lease was lost before Authentication mutation");
     }
-    if (!profileSnap.exists) throw new Error("target profile is missing");
+    if (!profileSnap.exists) throw stagedOperationError(new Error("target profile is missing"), "firestore_profile_read");
     const profile = profileState(profileSnap.data());
     const profileSeq = profileSequence(profileSnap.data());
     if (profileSeq !== expectedProfileSequence
@@ -2894,7 +2934,7 @@ async function prepareAuthMutation(operation, ownerId, generation, expectedProfi
   });
 }
 
-async function completeReconciliationSignal(targetUid, ownerId, generation, version, profileSeq) {
+async function completeReconciliationSignal(targetUid, ownerId, generation, version, profileSeq, sessionRevocationPending) {
   const signalRef = reconciliationCollection().doc(targetUid);
   const profileRef = db.doc(`users/${targetUid}`);
   return db.runTransaction(async tx => {
@@ -2907,22 +2947,56 @@ async function completeReconciliationSignal(targetUid, ownerId, generation, vers
       || !signalSnap.exists || signalSnap.data().state !== "pending"
       || signalSnap.data().version !== version || !profileSnap.exists
       || profileSequence(profileSnap.data()) !== profileSeq) return false;
+    const profile = profileSnap.data();
+    const signal = signalSnap.data();
+    if (signal.requestedProfileSequence !== profileSeq) return false;
+    const latestOperationId = profile.lastAdminOperationId;
+    const operationRef = typeof latestOperationId === "string" && OPERATION_ID_RE.test(latestOperationId)
+      ? operationCollection().doc(latestOperationId) : null;
+    const operationSnap = operationRef ? await tx.get(operationRef) : null;
     tx.update(signalRef, {
       state: "synchronized", synchronizedProfileSequence: profileSeq,
       synchronizedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
       nextAttemptAt: FieldValue.delete(),
       lastError: FieldValue.delete(),
-      lastErrorCode: FieldValue.delete()
+      lastErrorCode: FieldValue.delete(),
+      lastErrorStage: FieldValue.delete()
     });
+    if (operationSnap?.exists) {
+      const currentOperation = operationSnap.data();
+      const operationMatchesProfile = currentOperation.operationId === latestOperationId
+        && currentOperation.targetUid === targetUid
+        && currentOperation.sequence === profileSeq
+        && ["pending", "needs_attention"].includes(currentOperation.state)
+        && ["role", "status"].includes(currentOperation.type)
+        && (currentOperation.type !== "status" || signal.includeDisabled === true);
+      if (operationMatchesProfile) {
+        tx.update(operationRef, {
+          state: "synchronized",
+          synchronizedAt: FieldValue.serverTimestamp(),
+          synchronizedProfileSequence: profileSeq,
+          sessionRevocationPending: sessionRevocationPending === true,
+          nextAttemptAt: FieldValue.delete(),
+          lastError: FieldValue.delete(),
+          lastErrorCode: FieldValue.delete(),
+          lastErrorStage: FieldValue.delete(),
+          updatedAt: FieldValue.serverTimestamp()
+        });
+      }
+    }
     return true;
   });
 }
 
 async function noteLateAuthWrite(operation, ownerId, generation, error) {
-  if (await ownsOperationLease(ownerId, generation)) return false;
+  if (await runAdminOperationStage("worker_lease_check", () => ownsOperationLease(ownerId, generation))) return false;
   await signalLateAuthWrite(operation, ownerId, generation);
-  throw error || new Error("operation lease was lost after an Authentication request");
+  const lateWriteError = error || Object.assign(
+    new Error("operation lease was lost after an Authentication request"),
+    { code: "worker_lease_lost" }
+  );
+  throw stagedOperationError(lateWriteError, "worker_lease_check");
 }
 
 async function claimOperationAttempt(operationRef, ownerId, generation) {
@@ -2960,61 +3034,96 @@ async function applyLatestProfileToAuth(operation, ownerId, generation) {
   const profileRef = db.doc(`users/${operation.targetUid}`);
   // Bounded rereads catch updates accepted while an Auth request was in flight.
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (!await ownsOperationLease(ownerId, generation)) throw new Error("operation lease was lost");
-    const profileSnap = await profileRef.get();
-    if (!profileSnap.exists) throw new Error("target profile is missing");
-    const state = profileState(profileSnap.data());
-    const currentProfileSequence = profileSequence(profileSnap.data());
+    if (!await runAdminOperationStage("worker_lease_check", () => ownsOperationLease(ownerId, generation))) {
+      const error = new Error("operation lease was lost");
+      error.code = "worker_lease_lost";
+      throw stagedOperationError(error, "worker_lease_check");
+    }
+    const profileSnap = await runAdminOperationStage("firestore_profile_read", () => profileRef.get());
+    if (!profileSnap.exists) throw stagedOperationError(new Error("target profile is missing"), "firestore_profile_read");
+    let state;
+    let currentProfileSequence;
+    try {
+      state = profileState(profileSnap.data());
+      currentProfileSequence = profileSequence(profileSnap.data());
+    } catch (error) { throw stagedOperationError(error, "firestore_profile_validation"); }
 
-    let signalVersion = await prepareAuthMutation(operation, ownerId, generation, currentProfileSequence, state);
+    let signalVersion = await runAdminOperationStage(
+      "firestore_auth_marker",
+      () => prepareAuthMutation(operation, ownerId, generation, currentProfileSequence, state)
+    );
     if (signalVersion === null) continue;
     operation.reconciliationSignalVersion = signalVersion;
     let authUser;
     try { authUser = await auth.getUser(operation.targetUid); }
     catch (error) { throw stagedOperationError(error, "auth_user_lookup"); }
     const claims = { ...(authUser.customClaims || {}), role: state.role, status: state.status };
-    if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
+    if (!await runAdminOperationStage("worker_lease_check", () => ownsOperationLease(ownerId, generation))) {
+      await noteLateAuthWrite(operation, ownerId, generation);
+    }
     try { await auth.setCustomUserClaims(operation.targetUid, claims); }
     catch (error) { throw stagedOperationError(error, "auth_set_custom_claims"); }
-    if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
+    if (!await runAdminOperationStage("worker_lease_check", () => ownsOperationLease(ownerId, generation))) {
+      await noteLateAuthWrite(operation, ownerId, generation);
+    }
     // Role operations never alter enabled/disabled state. A status operation applies the
     // latest profile status, even when a newer status request arrived while queued.
     if (operation.type === "status") {
-      signalVersion = await prepareAuthMutation(operation, ownerId, generation, currentProfileSequence, state);
+      signalVersion = await runAdminOperationStage(
+        "firestore_auth_marker",
+        () => prepareAuthMutation(operation, ownerId, generation, currentProfileSequence, state)
+      );
       if (signalVersion === null) continue;
       operation.reconciliationSignalVersion = signalVersion;
-      if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
+      if (!await runAdminOperationStage("worker_lease_check", () => ownsOperationLease(ownerId, generation))) {
+        await noteLateAuthWrite(operation, ownerId, generation);
+      }
       try { await auth.updateUser(operation.targetUid, { disabled: state.status === "suspended" }); }
       catch (error) { throw stagedOperationError(error, "auth_update_disabled_state"); }
-      if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
+      if (!await runAdminOperationStage("worker_lease_check", () => ownsOperationLease(ownerId, generation))) {
+        await noteLateAuthWrite(operation, ownerId, generation);
+      }
     }
 
     let verified;
     try { verified = await auth.getUser(operation.targetUid); }
     catch (error) { throw stagedOperationError(error, "auth_verify_claims"); }
-    if (!await ownsOperationLease(ownerId, generation)) await noteLateAuthWrite(operation, ownerId, generation);
+    if (!await runAdminOperationStage("worker_lease_check", () => ownsOperationLease(ownerId, generation))) {
+      await noteLateAuthWrite(operation, ownerId, generation);
+    }
     const claimsMatch = verified.customClaims?.role === state.role
       && verified.customClaims?.status === state.status;
     const disabledMatches = operation.type !== "status"
       || verified.disabled === (state.status === "suspended");
-    if (!claimsMatch || !disabledMatches) throw new Error("Authentication state verification failed");
+    if (!claimsMatch || !disabledMatches) {
+      const error = new Error("Authentication state verification failed");
+      error.code = "auth/state-mismatch";
+      throw stagedOperationError(error, "auth_claims_verification");
+    }
 
-    const latestSnap = await profileRef.get();
-    if (!latestSnap.exists) throw new Error("target profile disappeared during synchronization");
-    const latest = profileState(latestSnap.data());
-    const latestSequence = profileSequence(latestSnap.data());
+    const latestSnap = await runAdminOperationStage("firestore_profile_recheck", () => profileRef.get());
+    if (!latestSnap.exists) {
+      throw stagedOperationError(new Error("target profile disappeared during synchronization"), "firestore_profile_recheck");
+    }
+    let latest;
+    let latestSequence;
+    try {
+      latest = profileState(latestSnap.data());
+      latestSequence = profileSequence(latestSnap.data());
+    } catch (error) { throw stagedOperationError(error, "firestore_profile_recheck_validation"); }
     if (latestSequence === currentProfileSequence && latest.role === state.role && latest.status === state.status) {
       return { state, profileSequence: currentProfileSequence, signalVersion };
     }
   }
-  throw new Error("profile kept changing during synchronization; retry is required");
+  throw stagedOperationError(new Error("profile kept changing during synchronization; retry is required"),
+    "firestore_profile_recheck");
 }
 
 async function processOneAdminOperation(operationSnap, ownerId, generation) {
   const ref = operationSnap.ref;
   const operation = operationSnap.data();
   const applied = await applyLatestProfileToAuth(operation, ownerId, generation);
-  const mayRevoke = await db.runTransaction(async tx => {
+  const mayRevoke = await runAdminOperationStage("firestore_completion_guard", () => db.runTransaction(async tx => {
     const signalRef = reconciliationCollection().doc(operation.targetUid);
     const [lockSnap, opSnap, signalSnap] = await Promise.all([
       tx.get(workerLockRef), tx.get(ref), tx.get(signalRef)
@@ -3025,13 +3134,14 @@ async function processOneAdminOperation(operationSnap, ownerId, generation) {
       && opSnap.exists && opSnap.data().state === "pending"
       && signalSnap.exists && signalSnap.data().state === "pending"
       && signalSnap.data().version === applied.signalVersion;
-  });
-  if (!mayRevoke) throw new Error("operation or reconciliation signal changed before session revocation");
-  let sessionRevocationPending = false;
-  try { await auth.revokeRefreshTokens(operation.targetUid); }
-  catch (_) { sessionRevocationPending = true; }
+  }));
+  if (!mayRevoke) {
+    throw stagedOperationError(new Error("operation or reconciliation signal changed before session revocation"),
+      "firestore_completion_guard");
+  }
+  const sessionRevocationPending = await revokeOperationSessions(operation, "operation");
 
-  await db.runTransaction(async tx => {
+  await runAdminOperationStage("firestore_operation_completion", () => db.runTransaction(async tx => {
     const signalRef = reconciliationCollection().doc(operation.targetUid);
     const [lockSnap, opSnap, profileSnap, signalSnap] = await Promise.all([
       tx.get(workerLockRef), tx.get(ref), tx.get(db.doc(`users/${operation.targetUid}`)), tx.get(signalRef)
@@ -3061,6 +3171,7 @@ async function processOneAdminOperation(operationSnap, ownerId, generation) {
       synchronizedProfileSequence: applied.profileSequence,
       sessionRevocationPending, lastError: FieldValue.delete(),
       lastErrorCode: FieldValue.delete(),
+      lastErrorStage: FieldValue.delete(),
       updatedAt: FieldValue.serverTimestamp()
     });
     // A role-only operation cannot discharge an outstanding status reconciliation.
@@ -3070,14 +3181,25 @@ async function processOneAdminOperation(operationSnap, ownerId, generation) {
         synchronizedAt: FieldValue.serverTimestamp(),
         nextAttemptAt: FieldValue.delete(),
         lastError: FieldValue.delete(), lastErrorCode: FieldValue.delete(),
+        lastErrorStage: FieldValue.delete(),
         updatedAt: FieldValue.serverTimestamp()
       });
     }
-  });
+  }));
+}
+
+async function revokeOperationSessions(operation, jobType, attempt) {
+  try {
+    await auth.revokeRefreshTokens(operation.targetUid);
+    return false;
+  } catch (error) {
+    logAdminOperationFailure(operation.operationId, "auth_revoke_refresh_tokens", error, attempt, jobType);
+    return true;
+  }
 }
 
 async function recordOperationFailure(operationRef, ownerId, generation, attempt, error) {
-  return db.runTransaction(async tx => {
+  return runAdminOperationStage("firestore_operation_failure_persist", () => db.runTransaction(async tx => {
     const operationSnap = await tx.get(operationRef);
     const operation = operationSnap.exists ? operationSnap.data() : null;
     if (!operation || operation.state !== "pending") return false;
@@ -3105,12 +3227,13 @@ async function recordOperationFailure(operationRef, ownerId, generation, attempt
       nextAttemptAt: terminal ? FieldValue.delete()
         : Timestamp.fromMillis(Date.now() + delayMs),
       lastError: OPERATION_FAILURE_MESSAGES[operationFailureCode(error)],
-      lastErrorCode: operationFailureCode(error),
+      lastErrorCode: diagnosticErrorCode(error),
+      lastErrorStage: diagnosticOperationStage(error),
       failedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
     });
     return true;
-  });
+  }));
 }
 
 async function claimReconciliationAttempt(signalRef, ownerId, generation) {
@@ -3167,16 +3290,23 @@ async function processReconciliationSignal(signalRef, ownerId, generation, claim
     throw error;
   }
   claim.currentVersion = applied.signalVersion;
-  const completed = await completeReconciliationSignal(signal.targetUid, ownerId, generation,
-    applied.signalVersion, applied.profileSequence);
-  if (!completed && !await ownsOperationLease(ownerId, generation)) {
+  if (!await runAdminOperationStage("worker_lease_check", () => ownsOperationLease(ownerId, generation))) {
+    await noteLateAuthWrite(operation, ownerId, generation);
+  }
+  const sessionRevocationPending = await revokeOperationSessions(operation, "reconciliation", claim.attempts);
+  const completed = await runAdminOperationStage("firestore_reconciliation_completion",
+    () => completeReconciliationSignal(signal.targetUid, ownerId, generation,
+      applied.signalVersion, applied.profileSequence, sessionRevocationPending));
+  if (!completed && !await runAdminOperationStage(
+    "worker_lease_check", () => ownsOperationLease(ownerId, generation)
+  )) {
     await noteLateAuthWrite(operation, ownerId, generation);
   }
   return completed;
 }
 
 async function recordReconciliationFailure(signalRef, ownerId, generation, claim, error) {
-  return db.runTransaction(async tx => {
+  return runAdminOperationStage("firestore_reconciliation_failure_persist", () => db.runTransaction(async tx => {
     const [lockSnap, signalSnap] = await Promise.all([tx.get(workerLockRef), tx.get(signalRef)]);
     if (!lockSnap.exists || lockSnap.data().ownerId !== ownerId
       || lockSnap.data().generation !== generation
@@ -3198,12 +3328,13 @@ async function recordReconciliationFailure(signalRef, ownerId, generation, claim
       nextAttemptAt: terminal ? FieldValue.delete()
         : Timestamp.fromMillis(Date.now() + delayMs),
       lastError: OPERATION_FAILURE_MESSAGES[operationFailureCode(error)],
-      lastErrorCode: operationFailureCode(error),
+      lastErrorCode: diagnosticErrorCode(error),
+      lastErrorStage: diagnosticOperationStage(error),
       failedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
     });
     return true;
-  });
+  }));
 }
 
 function passwordSetupRequestIp(req) {
@@ -3215,21 +3346,42 @@ function passwordSetupRequestIp(req) {
   return isIP(forwardedIp) ? forwardedIp : "";
 }
 
+function canManuallyRetryPasswordSetupEmail(data) {
+  const manualRetryCount = data.manualRetryCount || 0;
+  return data.state === "failed"
+    && data.failureCode !== "request_outcome_unknown"
+    && Number.isSafeInteger(manualRetryCount)
+    && manualRetryCount >= 0
+    && manualRetryCount < 3;
+}
+
 async function sendFirebasePasswordSetupEmail(uid, expectedEmail, userIp) {
-  if (!FIREBASE_WEB_API_KEY) return { accepted: false, retryable: false, failureCode: "configuration_missing" };
-  if (!isIP(userIp)) return { accepted: false, retryable: false, failureCode: "request_context_missing" };
+  if (!FIREBASE_WEB_API_KEY) {
+    return { accepted: false, retryable: false, failureCode: "configuration_missing", stage: "password_email_configuration" };
+  }
+  if (!isIP(userIp)) {
+    return { accepted: false, retryable: false, failureCode: "request_context_missing", stage: "password_email_request_context" };
+  }
 
   let user;
   try { user = await auth.getUser(uid); }
   catch (error) {
     if (error?.code === "auth/user-not-found") {
-      return { accepted: false, retryable: false, failureCode: "account_unavailable" };
+      return {
+        accepted: false, retryable: false, failureCode: "account_unavailable",
+        stage: "auth_password_email_account_lookup",
+        diagnosticCode: diagnosticErrorCode(error)
+      };
     }
-    return { accepted: false, retryable: true, failureCode: "temporary_service_failure" };
+    return {
+      accepted: false, retryable: true, failureCode: "temporary_service_failure",
+      stage: "auth_password_email_account_lookup",
+      diagnosticCode: diagnosticErrorCode(error)
+    };
   }
   const email = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
   if (!email || email !== expectedEmail.trim().toLowerCase()) {
-    return { accepted: false, retryable: false, failureCode: "account_mismatch" };
+    return { accepted: false, retryable: false, failureCode: "account_mismatch", stage: "auth_password_email_account_validation" };
   }
 
   try {
@@ -3256,22 +3408,28 @@ async function sendFirebasePasswordSetupEmail(uid, expectedEmail, userIp) {
     } catch (_) { /* Error bodies are optional and are never logged or persisted. */ }
     const retryable = response.status === 429 || response.status >= 500
       || firebaseErrorCode === "TOO_MANY_ATTEMPTS_TRY_LATER";
+    const outcomeUnknown = response.status >= 500;
     return {
       accepted: false,
-      retryable,
-      failureCode: retryable ? "temporary_service_failure"
-        : firebaseErrorCode === "OPERATION_NOT_ALLOWED" ? "email_action_not_enabled" : "request_rejected"
+      retryable: retryable && !outcomeUnknown,
+      failureCode: outcomeUnknown ? "request_outcome_unknown"
+        : retryable ? "temporary_service_failure"
+          : firebaseErrorCode === "OPERATION_NOT_ALLOWED" ? "email_action_not_enabled" : "request_rejected",
+      stage: "firebase_password_email_request"
     };
   } catch (_) {
-    return { accepted: false, retryable: true, failureCode: "temporary_service_failure" };
+    return {
+      accepted: false, retryable: false, failureCode: "request_outcome_unknown",
+      stage: "firebase_password_email_request"
+    };
   }
 }
 
 async function nextPasswordSetupEmailJob(now) {
-  const [pendingSnap, sendingSnap] = await Promise.all([
+  const [pendingSnap, sendingSnap] = await runAdminOperationStage("firestore_password_email_queue_read", () => Promise.all([
     passwordSetupEmailCollection().where("state", "==", "pending").get(),
     passwordSetupEmailCollection().where("state", "==", "sending").get()
-  ]);
+  ]));
   const jobs = [...pendingSnap.docs, ...sendingSnap.docs]
     .filter(doc => {
       const data = doc.data();
@@ -3284,10 +3442,10 @@ async function nextPasswordSetupEmailJob(now) {
     const data = job.data();
     if (!UID_RE.test(data.targetUid || "") || job.ref.id !== data.targetUid
       || !OPERATION_ID_RE.test(data.operationId || "")) continue;
-    const [profileSnap, operationSnap] = await Promise.all([
+    const [profileSnap, operationSnap] = await runAdminOperationStage("firestore_password_email_binding_read", () => Promise.all([
       db.doc(`users/${data.targetUid}`).get(),
       operationCollection().doc(data.operationId).get()
-    ]);
+    ]));
     if (profileSnap.exists && operationSnap.exists
       && profileSnap.data().provisioningId === data.operationId
       && operationSnap.data().actorUid === profileSnap.data().createdBy
@@ -3300,7 +3458,7 @@ async function nextPasswordSetupEmailJob(now) {
 }
 
 async function claimPasswordSetupEmailAttempt(emailRef, ownerId, generation) {
-  return db.runTransaction(async tx => {
+  return runAdminOperationStage("firestore_password_email_claim", () => db.runTransaction(async tx => {
     const initial = await tx.get(emailRef);
     if (!initial.exists) return null;
     const data = initial.data();
@@ -3327,6 +3485,22 @@ async function claimPasswordSetupEmailAttempt(emailRef, ownerId, generation) {
       && (!data.nextAttemptAt || data.nextAttemptAt.toMillis() <= now);
     const stale = data.state === "sending"
       && data.attemptStartedAt?.toMillis() <= now - OPERATION_LEASE_MS;
+    if (stale) {
+      tx.update(emailRef, {
+        state: "failed", retryable: false, failureCode: "request_outcome_unknown",
+        requestIp: FieldValue.delete(), attemptStartedAt: FieldValue.delete(),
+        nextAttemptAt: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp()
+      });
+      tx.update(db.doc(`users/${data.targetUid}`), {
+        passwordSetupEmailStatus: "failed", passwordSetupEmailRetryable: false,
+        passwordSetupEmailFailureCode: "request_outcome_unknown",
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      return {
+        outcomeUnknown: true, targetUid: data.targetUid,
+        operationId: data.operationId, attempts: data.attempts
+      };
+    }
     if (!due && !stale) return null;
     if (!Number.isSafeInteger(data.attempts) || data.attempts < 0
       || data.attempts >= MAX_PASSWORD_SETUP_EMAIL_ATTEMPTS) {
@@ -3354,11 +3528,11 @@ async function claimPasswordSetupEmailAttempt(emailRef, ownerId, generation) {
       updatedAt: FieldValue.serverTimestamp()
     });
     return { attempts, targetUid: data.targetUid, operationId: data.operationId, requestIp: data.requestIp };
-  });
+  }));
 }
 
 async function recordPasswordSetupEmailResult(emailRef, ownerId, generation, claim, result) {
-  return db.runTransaction(async tx => {
+  return runAdminOperationStage("firestore_password_email_result", () => db.runTransaction(async tx => {
     const [lockSnap, emailSnap] = await Promise.all([tx.get(workerLockRef), tx.get(emailRef)]);
     if (!lockSnap.exists || lockSnap.data().ownerId !== ownerId
       || lockSnap.data().generation !== generation
@@ -3405,59 +3579,110 @@ async function recordPasswordSetupEmailResult(emailRef, ownerId, generation, cla
       updatedAt: FieldValue.serverTimestamp()
     });
     return true;
-  });
+  }));
 }
 
 async function processPasswordSetupEmailJob(emailSnap, ownerId, generation) {
   const claim = await claimPasswordSetupEmailAttempt(emailSnap.ref, ownerId, generation);
+  if (claim?.outcomeUnknown) {
+    logAdminOperationFailure(claim.operationId, "password_email_outcome_unknown",
+      { code: "request_outcome_unknown" }, claim.attempts, "password_setup_email");
+    return true;
+  }
   if (!claim || claim.notReady || claim.invalid) return false;
-  const profileSnap = await db.doc(`users/${claim.targetUid}`).get();
+  const profileSnap = await runAdminOperationStage("firestore_password_email_profile_read",
+    () => db.doc(`users/${claim.targetUid}`).get());
   const expectedEmail = profileSnap.exists && typeof profileSnap.data().email === "string"
     ? profileSnap.data().email.trim().toLowerCase()
     : "";
   const result = expectedEmail
     ? await sendFirebasePasswordSetupEmail(claim.targetUid, expectedEmail, claim.requestIp)
-    : { accepted: false, retryable: false, failureCode: "account_unavailable" };
-  await recordPasswordSetupEmailResult(emailSnap.ref, ownerId, generation, claim, result);
+    : {
+      accepted: false, retryable: false, failureCode: "account_unavailable",
+      stage: "firestore_password_email_profile_validation"
+    };
+  if (!result.accepted) {
+    logAdminOperationFailure(claim.operationId, result.stage || "firebase_password_email_request",
+        { code: result.diagnosticCode || result.failureCode }, claim.attempts, "password_setup_email");
+  }
+  const recorded = await recordPasswordSetupEmailResult(emailSnap.ref, ownerId, generation, claim, result);
+  if (!recorded) {
+    logAdminOperationFailure(claim.operationId, "firestore_password_email_result_not_applied",
+      { code: "worker_lease_lost" }, claim.attempts, "password_setup_email");
+  }
   return true;
 }
 
 async function drainAdminOperations() {
   const ownerId = crypto.randomUUID();
-  const generation = await acquireOperationLease(ownerId);
-  if (!generation) return { busy: true, processed: 0 };
+  const generation = await runAdminOperationStage("firestore_worker_lease_acquire", () => acquireOperationLease(ownerId));
+  if (!generation) return { busy: true, processed: 0, stopReason: "worker_busy" };
   let processed = 0;
+  let stopReason = "queue_empty";
+  let deferredReason = "";
+  let nextEligibleAt = null;
+  let nextEligibleByUid = new Map();
   try {
     // Bounded batch; scheduled recovery continues after crashes or transient failures.
     for (let i = 0; i < 10; i++) {
-      if (!await ownsOperationLease(ownerId, generation)) break;
+      if (!await runAdminOperationStage("worker_lease_check", () => ownsOperationLease(ownerId, generation))) {
+        stopReason = "worker_lease_lost";
+        break;
+      }
       const now = Date.now();
       // Late Auth completions requeue needs_attention signals as pending in
       // signalLateAuthWrite(). Keep worker claims restricted to pending state so
       // terminal records are not retried without a new durable recovery request.
-      const signals = await reconciliationCollection().where("state", "==", "pending").get();
+      const signals = await runAdminOperationStage(
+        "firestore_reconciliation_queue_read",
+        () => reconciliationCollection().where("state", "==", "pending").get()
+      );
       const signalSnap = signals.docs
         .filter(doc => !doc.data().nextAttemptAt || doc.data().nextAttemptAt.toMillis() <= now)
         .sort((a, b) => (a.data().requestedAt?.toMillis() || 0) - (b.data().requestedAt?.toMillis() || 0))[0];
       if (signalSnap) {
-        const claim = await claimReconciliationAttempt(signalSnap.ref, ownerId, generation);
-        if (!claim) break;
+        const claim = await runAdminOperationStage(
+          "firestore_reconciliation_claim",
+          () => claimReconciliationAttempt(signalSnap.ref, ownerId, generation)
+        );
+        if (!claim) {
+          stopReason = "reconciliation_claim_changed";
+          break;
+        }
         if (claim.needsAttention) { processed++; continue; }
         try {
           await processReconciliationSignal(signalSnap.ref, ownerId, generation, claim);
           processed++;
         } catch (error) {
           const diagnosticOperationId = claim.signal?.operationId || "unknown";
-          logAdminOperationFailure(diagnosticOperationId, error.adminOperationStage || "reconciliation_processing", error, claim.attempts);
-          try { await recordReconciliationFailure(signalSnap.ref, ownerId, generation, claim, error); }
-          catch (recordError) { logAdminOperationFailure(diagnosticOperationId, "reconciliation_failure_persist", recordError, claim.attempts); }
+          stopReason = error.adminOperationStage || "reconciliation_processing";
+          logAdminOperationFailure(diagnosticOperationId, stopReason, error, claim.attempts, "reconciliation");
+          try {
+            const recorded = await recordReconciliationFailure(signalSnap.ref, ownerId, generation, claim, error);
+            if (!recorded) {
+              const persistenceError = new Error("reconciliation failure state was not persisted");
+              persistenceError.code = "worker_lease_lost";
+              stopReason = "firestore_reconciliation_failure_not_applied";
+              logAdminOperationFailure(diagnosticOperationId, stopReason, persistenceError, claim.attempts, "reconciliation");
+            }
+          }
+          catch (recordError) {
+            stopReason = recordError.adminOperationStage || "firestore_reconciliation_failure_persist";
+            logAdminOperationFailure(diagnosticOperationId, stopReason, recordError, claim.attempts, "reconciliation");
+          }
           break;
         }
         continue;
       }
-      const query = await operationCollection().where("state", "==", "pending").get();
+
+      const query = await runAdminOperationStage(
+        "firestore_operation_queue_read",
+        () => operationCollection().where("state", "==", "pending").get()
+      );
       const ordered = query.docs.sort((a, b) => a.data().sequence - b.data().sequence);
       const blockedUids = new Set();
+      nextEligibleAt = null;
+      nextEligibleByUid = new Map();
       let opSnap = null;
       for (const candidate of ordered) {
         const data = candidate.data();
@@ -3467,35 +3692,77 @@ async function drainAdminOperations() {
         if (due) { opSnap = candidate; break; }
         // Keep per-user sequence order while allowing unrelated users' ready operations through.
         blockedUids.add(uid);
+        if (data.nextAttemptAt && typeof data.nextAttemptAt.toMillis === "function") {
+          const eligibleAt = new Date(data.nextAttemptAt.toMillis()).toISOString();
+          if (!nextEligibleByUid.has(uid)) nextEligibleByUid.set(uid, eligibleAt);
+          if (!nextEligibleAt || Date.parse(eligibleAt) < Date.parse(nextEligibleAt)) {
+            nextEligibleAt = eligibleAt;
+          }
+        }
       }
       if (opSnap) {
-        const claim = await claimOperationAttempt(opSnap.ref, ownerId, generation);
-        if (!claim) break;
+        const claim = await runAdminOperationStage(
+          "firestore_operation_claim",
+          () => claimOperationAttempt(opSnap.ref, ownerId, generation)
+        );
+        if (!claim) {
+          stopReason = "operation_claim_changed";
+          break;
+        }
         if (claim.needsAttention) { processed++; continue; }
         try {
           await processOneAdminOperation(opSnap, ownerId, generation);
           processed++;
         } catch (error) {
-          logAdminOperationFailure(opSnap.id, error.adminOperationStage || "operation_processing", error, claim.attempts);
-          try { await recordOperationFailure(opSnap.ref, ownerId, generation, claim.attempts, error); }
-          catch (recordError) { logAdminOperationFailure(opSnap.id, "operation_failure_persist", recordError, claim.attempts); }
+          stopReason = error.adminOperationStage || "operation_processing";
+          logAdminOperationFailure(opSnap.id, stopReason, error, claim.attempts);
+          try {
+            const recorded = await recordOperationFailure(opSnap.ref, ownerId, generation, claim.attempts, error);
+            if (!recorded) {
+              const persistenceError = new Error("operation failure state was not persisted");
+              persistenceError.code = "worker_lease_lost";
+              stopReason = "firestore_operation_failure_not_applied";
+              logAdminOperationFailure(opSnap.id, stopReason, persistenceError, claim.attempts);
+            }
+          }
+          catch (recordError) {
+            stopReason = recordError.adminOperationStage || "firestore_operation_failure_persist";
+            logAdminOperationFailure(opSnap.id, stopReason, recordError, claim.attempts);
+          }
           break;
         }
         continue;
       }
 
+      if (ordered.length) deferredReason = blockedUids.size ? "operation_retry_or_sequence_blocked" : "operation_not_selectable";
+      else if (signals.docs.length) deferredReason = "reconciliation_retry_backoff";
       const emailSnap = await nextPasswordSetupEmailJob(now);
-      if (!emailSnap) break;
+      if (!emailSnap) {
+        stopReason = deferredReason || "queue_empty";
+        break;
+      }
       try {
         const didProcess = await processPasswordSetupEmailJob(emailSnap, ownerId, generation);
-        if (!didProcess) break;
+        if (!didProcess) {
+          stopReason = "email_job_not_claimed";
+          break;
+        }
         processed++;
-      } catch (_) {
-        // The durable sending record becomes eligible for recovery when its lease expires.
+      } catch (error) {
+        const emailOperationId = emailSnap.data().operationId;
+        stopReason = error.adminOperationStage || "password_email_processing";
+        logAdminOperationFailure(emailOperationId, stopReason, error, emailSnap.data().attempts, "password_setup_email");
         break;
       }
     }
-    return { busy: false, processed };
+    if (processed >= 10 && stopReason === "queue_empty") stopReason = "batch_limit";
+    return {
+      busy: false,
+      processed,
+      stopReason,
+      ...(nextEligibleAt ? { nextEligibleAt } : {}),
+      nextEligibleByUid
+    };
   } finally {
     try {
       await db.runTransaction(async tx => {
@@ -3508,7 +3775,9 @@ async function drainAdminOperations() {
           });
         }
       });
-    } catch (_) { /* Lease expiry permits recovery if release fails. */ }
+    } catch (error) {
+      logAdminOperationFailure("unknown", "firestore_worker_lease_release", error);
+    }
   }
 }
 
@@ -3551,6 +3820,7 @@ const OPERATION_FAILURE_MESSAGES = Object.freeze({
   "app/invalid-credential": "Firebase rejected the Admin credentials. Verify the Vercel Production credentials and project ID.",
   "auth/project-not-found": "Firebase could not find the configured project. Verify FIREBASE_PROJECT_ID and the production project mapping.",
   "auth/invalid-uid": "The linked Firebase Authentication UID is invalid and requires administrator review.",
+  "auth/state-mismatch": "Firebase Authentication claims or account status did not match the latest Firestore profile after verification.",
   "auth/invalid-claims": "Firebase rejected the role or status claims. Review the assigned role and claim values.",
   "auth/claims-too-large": "Firebase rejected the custom claims because their payload exceeds the supported limit.",
   "auth/too-many-requests": "Firebase Authentication is rate-limiting this operation. Wait before retrying.",
@@ -3573,7 +3843,8 @@ async function operationResult(operationId, data) {
   if (attempts > MAX_OPERATION_ATTEMPTS) throw new HttpsError("failed-precondition", "Operation attempt count is invalid; manual review is required.");
   const manualRetries = requireNonnegativeSafeInteger(data.manualRetryCount, "Operation manual retry count", { optional: true });
   if (manualRetries > 3) throw new HttpsError("failed-precondition", "Operation retry count is invalid; manual review is required.");
-  const signalSnap = await reconciliationCollection().doc(data.targetUid).get();
+  const signalSnap = await runAdminOperationStage("firestore_reconciliation_status_read",
+    () => reconciliationCollection().doc(data.targetUid).get());
   const signal = signalSnap.exists ? signalSnap.data() : null;
   if (signal) {
     const signalAttempts = requireNonnegativeSafeInteger(signal.attempts, "Reconciliation attempt count");
@@ -3596,10 +3867,15 @@ async function operationResult(operationId, data) {
   else reconciliationStatus = "complete";
   const hasFailure = Boolean(data.lastError || signal?.lastError);
   const failureCode = data.lastErrorCode || signal?.lastErrorCode;
+  const failureStage = data.lastErrorStage || signal?.lastErrorStage;
   const failureMessage = failureCode && Object.hasOwn(OPERATION_FAILURE_MESSAGES, failureCode)
     ? OPERATION_FAILURE_MESSAGES[failureCode]
     : "Firebase Authentication synchronization needs review.";
-  const retryAt = signal?.state === "pending" ? signal.nextAttemptAt : data.nextAttemptAt;
+  const retryTimestamps = [signal?.state === "pending" ? signal.nextAttemptAt : null,
+    data.state === "pending" ? data.nextAttemptAt : null]
+    .filter(value => value && typeof value.toMillis === "function")
+    .sort((a, b) => a.toMillis() - b.toMillis());
+  const retryAt = retryTimestamps[0];
   return {
     operationId,
     targetUid: data.targetUid,
@@ -3609,7 +3885,10 @@ async function operationResult(operationId, data) {
     ...(hasFailure ? {
       errorSummary: state === "needs_attention"
         ? `${failureMessage} Automatic retries are exhausted; request administrator reconciliation or operator follow-up.`
-        : `${failureMessage} A bounded retry is pending.`
+        : `${failureMessage} A bounded retry is pending.`,
+      errorCode: diagnosticErrorCode({ code: failureCode }),
+      errorStage: typeof failureStage === "string" && /^[a-z][a-z0-9_]{0,59}$/.test(failureStage)
+        ? failureStage : "unknown"
     } : {}),
     ...(retryAt && typeof retryAt.toMillis === "function"
       ? { nextAttemptAt: new Date(retryAt.toMillis()).toISOString() } : {}),
@@ -3624,7 +3903,7 @@ exports.getAdminOperationStatus = onCall(async req => {
   const data = requestData(req);
   const operationId = validateOperationId(data.operationId);
   const operationRef = operationCollection().doc(operationId);
-  const snap = await operationRef.get();
+  const snap = await runAdminOperationStage("firestore_operation_status_read", () => operationRef.get());
   if (!snap.exists) throw new HttpsError("not-found", "Operation not found.");
   const operation = snap.data();
   readOperationTarget(operation);
@@ -3635,21 +3914,36 @@ exports.getAdminOperationStatus = onCall(async req => {
   let workerResult;
   try { workerResult = await drainAdminOperations(); }
   catch (error) {
-    logAdminOperationFailure(operationId, "status_check_worker", error);
+    logAdminOperationFailure(operationId, error.adminOperationStage || "status_check_worker", error);
     throw error;
   }
-  const latest = await operationRef.get();
+  const latest = await runAdminOperationStage("firestore_operation_status_reread", () => operationRef.get());
   if (!latest.exists) throw new HttpsError("not-found", "Operation not found.");
   const latestOperation = latest.data();
-  const workerLeaseExpiresAt = workerResult.busy ? await activeOperationLeaseExpiry() : null;
-  const retryAt = latestOperation.state === "pending" && latestOperation.nextAttemptAt
-    && typeof latestOperation.nextAttemptAt.toMillis === "function"
-    ? new Date(latestOperation.nextAttemptAt.toMillis()).toISOString()
+  const workerLeaseExpiresAt = workerResult.busy
+    ? await runAdminOperationStage("firestore_worker_lease_read", () => activeOperationLeaseExpiry())
     : null;
+  const latestStatus = await operationResult(operationId, latestOperation);
+  const targetNextEligibleAt = workerResult.nextEligibleByUid instanceof Map
+    ? workerResult.nextEligibleByUid.get(latestOperation.targetUid)
+    : null;
+  const nextEligibleAt = targetNextEligibleAt || workerResult.nextEligibleAt || null;
+  const retryAt = workerResult.stopReason === "operation_retry_or_sequence_blocked"
+    ? nextEligibleAt || latestStatus.nextAttemptAt || null
+    : latestStatus.nextAttemptAt
+      || nextEligibleAt;
   const pendingReason = latestOperation.state !== "pending" ? undefined
     : workerResult.busy ? "worker_busy"
-      : retryAt && Date.parse(retryAt) > Date.now() ? "retry_backoff"
-        : workerResult.processed === 0 ? "not_processed" : "worker_processed_other_operation";
+      : workerResult.stopReason === "operation_retry_or_sequence_blocked" ? "sequence_blocked"
+        : workerResult.stopReason === "reconciliation_retry_backoff" ? "reconciliation_retry_backoff"
+          : retryAt && Date.parse(retryAt) > Date.now() ? "retry_backoff"
+            : workerResult.stopReason
+              && (workerResult.stopReason.includes("_failure_persist")
+                || workerResult.stopReason.endsWith("_failure_not_applied"))
+              ? "failure_persist_failed"
+              : workerResult.stopReason !== "queue_empty" && workerResult.stopReason !== "batch_limit"
+                ? "worker_stage_failed"
+                : workerResult.processed === 0 ? "not_processed" : "worker_processed_other_operation";
   if (latestOperation.state === "pending") {
     console.info("[FUW-CLMIS] Admin operation status checked", {
       event: "admin_operation_status_pending",
@@ -3659,20 +3953,25 @@ exports.getAdminOperationStatus = onCall(async req => {
       attempts: latestOperation.attempts,
       workerProcessed: workerResult.processed,
       workerBusy: workerResult.busy === true,
+      workerStopReason: workerResult.stopReason || "unknown",
       ...(retryAt ? { nextAttemptAt: retryAt } : {}),
       ...(workerLeaseExpiresAt ? { workerLeaseExpiresAt } : {}),
       ...(latestOperation.lastErrorCode
-        ? { errorCode: Object.hasOwn(OPERATION_FAILURE_MESSAGES, latestOperation.lastErrorCode)
-          ? latestOperation.lastErrorCode : "unknown" }
+        ? { errorCode: diagnosticErrorCode({ code: latestOperation.lastErrorCode }) }
+        : {}),
+      ...(latestOperation.lastErrorStage
+        ? { errorStage: diagnosticOperationStage({ adminOperationStage: latestOperation.lastErrorStage }) }
         : {})
     });
   }
   return {
-    ...await operationResult(operationId, latestOperation),
+    ...latestStatus,
+    ...(retryAt ? { nextAttemptAt: retryAt } : {}),
     workerBusy: workerResult.busy === true,
     workerProcessed: workerResult.processed,
+    workerStopReason: workerResult.stopReason || "unknown",
     ...(pendingReason ? { pendingReason } : {}),
-    ...(retryAt ? { nextAttemptAt: retryAt } : {}),
+    ...(nextEligibleAt ? { nextEligibleAt } : {}),
     ...(workerLeaseExpiresAt ? { workerLeaseExpiresAt } : {})
   };
 });
@@ -3735,7 +4034,7 @@ exports.requestAdminOperationReconciliation = onCall(async req => {
   const auditRef = db.collection("auditLogs").doc();
   let outcome;
 
-  await db.runTransaction(async tx => {
+  await runAdminOperationStage("firestore_manual_reconciliation_request", () => db.runTransaction(async tx => {
     const operationSnap = await tx.get(operationRef);
     if (!operationSnap.exists) throw new HttpsError("not-found", "Operation not found.");
     const operation = operationSnap.data();
@@ -3764,7 +4063,7 @@ exports.requestAdminOperationReconciliation = onCall(async req => {
       tx.update(operationRef, {
         state: "pending", attempts: 0, manualRetryCount: operationRetryCount + 1,
         nextAttemptAt: FieldValue.delete(), lastError: FieldValue.delete(),
-        lastErrorCode: FieldValue.delete(),
+        lastErrorCode: FieldValue.delete(), lastErrorStage: FieldValue.delete(),
         reconciliationRequestedBy: actor.uid,
         reconciliationRequestedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
@@ -3780,7 +4079,7 @@ exports.requestAdminOperationReconciliation = onCall(async req => {
       tx.update(signalRef, {
         state: "pending", attempts: 0, manualRetryCount: signalRetryCount + 1,
         nextAttemptAt: FieldValue.delete(), lastError: FieldValue.delete(),
-        lastErrorCode: FieldValue.delete(),
+        lastErrorCode: FieldValue.delete(), lastErrorStage: FieldValue.delete(),
         reconciliationRequestedBy: actor.uid,
         reconciliationRequestedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
@@ -3792,10 +4091,13 @@ exports.requestAdminOperationReconciliation = onCall(async req => {
       signalRetryCount: retrySignal ? signalRetryCount + 1 : null
     }, actor.role));
     outcome = { alreadyRequested: false, data: { ...operation, state: retryOperation ? "pending" : operation.state, attempts: retryOperation ? 0 : operation.attempts } };
-  });
+  }));
 
-  try { await drainAdminOperations(); } catch (_) { /* The scheduled reconciler will recover the queued request. */ }
-  const latest = await operationRef.get();
+  try { await drainAdminOperations(); }
+  catch (error) {
+    logAdminOperationFailure(operationId, error.adminOperationStage || "admin_reconciliation_worker", error);
+  }
+  const latest = await runAdminOperationStage("firestore_operation_status_reread", () => operationRef.get());
   if (!latest.exists) throw new HttpsError("internal", "Operation disappeared during reconciliation; manual review is required.");
   return { ...await operationResult(operationId, latest.data()), alreadyRequested: outcome.alreadyRequested };
 });
@@ -3915,14 +4217,18 @@ exports.adminCreateUser = onCall(async req => {
   let workerResult = { busy: false, processed: 0 };
   let workerErrorSummary;
   try { workerResult = await drainAdminOperations(); }
-  catch (error) { workerErrorSummary = OPERATION_FAILURE_MESSAGES[operationFailureCode(error)]; }
+  catch (error) {
+    logAdminOperationFailure(provisioningId, error.adminOperationStage || "admin_create_worker", error);
+    workerErrorSummary = OPERATION_FAILURE_MESSAGES[operationFailureCode(error)];
+  }
   let operationStatus = {
     operationId: provisioningId, operationState: "unknown", pending: false,
     statusUnavailable: true,
     errorSummary: "The account was created, but its role-synchronization record could not be read. Check the operation status before taking further action."
   };
   try {
-    const operationSnap = await operationRef.get();
+    const operationSnap = await runAdminOperationStage("firestore_account_operation_status_read",
+      () => operationRef.get());
     if (operationSnap.exists) {
       const result = await operationResult(provisioningId, operationSnap.data());
       operationStatus = {
@@ -3933,7 +4239,8 @@ exports.adminCreateUser = onCall(async req => {
           || result.reconciliationStatus === "required" || result.reconciliationStatus === "late_auth_needs_attention"
       };
     }
-  } catch (_) {
+  } catch (error) {
+    logAdminOperationFailure(provisioningId, error.adminOperationStage || "account_operation_status_read", error);
     operationStatus = {
       operationId: provisioningId, operationState: "unknown", pending: false,
       statusUnavailable: true,
@@ -3952,16 +4259,17 @@ exports.adminCreateUser = onCall(async req => {
   let passwordSetupEmailAttempts = 0;
   let passwordSetupEmailManualRetryAvailable = false;
   try {
-    const [profileSnap, emailSnap] = await Promise.all([profileRef.get(), passwordEmailRef.get()]);
+    const [profileSnap, emailSnap] = await runAdminOperationStage("firestore_account_email_status_read",
+      () => Promise.all([profileRef.get(), passwordEmailRef.get()]));
     if (!profileSnap.exists || !emailSnap.exists) throw new Error("provisioning status record missing");
     const profile = profileSnap.data();
     passwordSetupEmailStatus = profile.passwordSetupEmailStatus || "pending";
     passwordSetupEmailRetryable = profile.passwordSetupEmailRetryable === true;
     passwordSetupEmailFailureCode = profile.passwordSetupEmailFailureCode;
     passwordSetupEmailAttempts = profile.passwordSetupEmailAttempts || 0;
-    passwordSetupEmailManualRetryAvailable = emailSnap.data().state === "failed"
-      && (emailSnap.data().manualRetryCount || 0) < 3;
-  } catch (_) {
+    passwordSetupEmailManualRetryAvailable = canManuallyRetryPasswordSetupEmail(emailSnap.data());
+  } catch (error) {
+    logAdminOperationFailure(provisioningId, error.adminOperationStage || "account_email_status_read", error);
     passwordSetupEmailStatus = "unknown";
     passwordSetupEmailRetryable = false;
     passwordSetupEmailFailureCode = "status_unavailable";
@@ -3990,9 +4298,9 @@ exports.requestPasswordSetupEmail = onCall(async req => {
   const profileRef = db.doc(`users/${uid}`);
   const operationRef = operationCollection().doc(operationId);
   const emailRef = passwordSetupEmailCollection().doc(uid);
-  const [profileSnap, operationSnap, emailSnap] = await Promise.all([
+  const [profileSnap, operationSnap, emailSnap] = await runAdminOperationStage("firestore_password_email_binding_read", () => Promise.all([
     profileRef.get(), operationRef.get(), emailRef.get()
-  ]);
+  ]));
   if (!profileSnap.exists || !operationSnap.exists || !emailSnap.exists
     || profileSnap.data().provisioningId !== operationId
     || operationSnap.data().actorUid !== profileSnap.data().createdBy
@@ -4004,10 +4312,11 @@ exports.requestPasswordSetupEmail = onCall(async req => {
     throw new HttpsError("not-found", "Password setup request is unavailable.");
   }
 
-  if (emailSnap.data().state === "failed") {
+  if (emailSnap.data().state === "failed"
+    && emailSnap.data().failureCode !== "request_outcome_unknown") {
     const userIp = passwordSetupRequestIp(req);
     if (!userIp) throw new HttpsError("failed-precondition", "A valid request context is required to retry password setup.");
-    await db.runTransaction(async tx => {
+    await runAdminOperationStage("firestore_password_email_manual_retry", () => db.runTransaction(async tx => {
       const [currentProfile, currentOperation, currentEmail] = await Promise.all([
         tx.get(profileRef), tx.get(operationRef), tx.get(emailRef)
       ]);
@@ -4038,31 +4347,35 @@ exports.requestPasswordSetupEmail = onCall(async req => {
         passwordSetupEmailAttempts: 0, passwordSetupEmailFailureCode: FieldValue.delete(),
         updatedAt: FieldValue.serverTimestamp()
       });
-    });
+    }));
   }
 
-  const workerResult = await drainAdminOperations();
-  const currentProfile = await profileRef.get();
-  const currentEmail = await emailRef.get();
+  let workerResult = { busy: false, processed: 0 };
+  try { workerResult = await drainAdminOperations(); }
+  catch (error) {
+    logAdminOperationFailure(operationId, error.adminOperationStage || "password_email_worker", error);
+  }
+  const [currentProfile, currentEmail] = await runAdminOperationStage("firestore_password_email_status_read", () => Promise.all([
+    profileRef.get(), emailRef.get()
+  ]));
   if (!currentProfile.exists || !currentEmail.exists) {
     throw new HttpsError("internal", "Password setup request status is unavailable.");
   }
   const emailData = currentEmail.data();
-  const manualRetryCount = emailData.manualRetryCount || 0;
   return {
     uid,
     operationId,
     passwordSetupEmailStatus: currentProfile.data().passwordSetupEmailStatus || "pending",
     passwordSetupEmailRetryable: currentProfile.data().passwordSetupEmailRetryable === true,
     passwordSetupEmailAttempts: currentProfile.data().passwordSetupEmailAttempts || 0,
-    passwordSetupEmailManualRetryAvailable: emailData.state === "failed"
-      && Number.isSafeInteger(manualRetryCount) && manualRetryCount < 3,
+    passwordSetupEmailManualRetryAvailable: canManuallyRetryPasswordSetupEmail(emailData),
     workerBusy: workerResult.busy === true,
     workerProcessed: workerResult.processed,
     ...(currentProfile.data().passwordSetupEmailFailureCode
       ? { passwordSetupEmailFailureCode: currentProfile.data().passwordSetupEmailFailureCode }
       : {}),
-    alreadyRequested: emailData.state === "accepted" || emailData.state === "pending" || emailData.state === "sending"
+    alreadyRequested: ["accepted", "pending", "sending"].includes(emailData.state)
+      || emailData.failureCode === "request_outcome_unknown"
   };
 });
 
@@ -4075,9 +4388,18 @@ exports.setUserRole = onCall(async req => {
   if (uid === actor.uid) throw new HttpsError("failed-precondition", "You cannot change your own role.");
   const queued = await enqueueUserChange(req, { uid, field: "role", value: role, action: "user.role_change", actorRole: actor.role });
   if (queued.unchanged) return { ok: true, unchanged: true };
-  try { await drainAdminOperations(); } catch (_) { /* The committed queue record is recovered by the scheduled worker. */ }
+  try { await drainAdminOperations(); }
+  catch (error) {
+    logAdminOperationFailure(queued.operationId, error.adminOperationStage || "admin_operation_worker", error);
+  }
   let operation;
-  try { operation = await operationCollection().doc(queued.operationId).get(); } catch (_) { operation = null; }
+  try {
+    operation = await runAdminOperationStage("firestore_operation_status_read",
+      () => operationCollection().doc(queued.operationId).get());
+  } catch (error) {
+    logAdminOperationFailure(queued.operationId, error.adminOperationStage || "operation_status_read", error);
+    operation = null;
+  }
   if (!operation?.exists) return { ok: true, operationId: queued.operationId, pending: true };
   const result = await operationResult(queued.operationId, operation.data());
   return {
@@ -4098,9 +4420,18 @@ exports.setUserStatus = onCall(async req => {
   const action = status === "suspended" ? "user.suspend" : "user.reactivate";
   const queued = await enqueueUserChange(req, { uid, field: "status", value: status, action, actorRole: actor.role });
   if (queued.unchanged) return { ok: true, unchanged: true };
-  try { await drainAdminOperations(); } catch (_) { /* The committed queue record is recovered by the scheduled worker. */ }
+  try { await drainAdminOperations(); }
+  catch (error) {
+    logAdminOperationFailure(queued.operationId, error.adminOperationStage || "admin_operation_worker", error);
+  }
   let operation;
-  try { operation = await operationCollection().doc(queued.operationId).get(); } catch (_) { operation = null; }
+  try {
+    operation = await runAdminOperationStage("firestore_operation_status_read",
+      () => operationCollection().doc(queued.operationId).get());
+  } catch (error) {
+    logAdminOperationFailure(queued.operationId, error.adminOperationStage || "operation_status_read", error);
+    operation = null;
+  }
   if (!operation?.exists) return { ok: true, operationId: queued.operationId, pending: true };
   const result = await operationResult(queued.operationId, operation.data());
   return {
