@@ -1,6 +1,28 @@
 ﻿{
   "indexes": [
     {
+      "collectionGroup": "invoices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "totalKobo",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "paidKobo",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "balanceKobo",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "safetyIncidents",
       "queryScope": "COLLECTION",
       "fields": [

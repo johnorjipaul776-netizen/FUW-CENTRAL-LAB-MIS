@@ -2,11 +2,31 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
 const { createRequire } = require("node:module");
 
 const root = path.resolve(__dirname, "../..");
 const rootRequire = createRequire(path.join(root, "package.json"));
+
+test("Firestore indexes support the filtered invoice aggregations in operational reports", () => {
+  const indexFile = fs.readFileSync(path.join(root, "firestore.indexes.json"), "utf8").replace(/^\uFEFF/, "");
+  const { indexes } = JSON.parse(indexFile);
+  const invoiceIndex = indexes.find(index =>
+    index.collectionGroup === "invoices" && index.queryScope === "COLLECTION"
+  );
+
+  assert.ok(invoiceIndex, "missing composite index for filtered invoice report totals");
+  assert.deepEqual(
+    invoiceIndex.fields.map(({ fieldPath, order }) => [fieldPath, order]),
+    [
+      ["status", "ASCENDING"],
+      ["totalKobo", "ASCENDING"],
+      ["paidKobo", "ASCENDING"],
+      ["balanceKobo", "ASCENDING"]
+    ]
+  );
+});
 
 test("Vercel root dependencies provide Firestore aggregation used by the report", () => {
   const { getFirestore, AggregateField } = rootRequire("firebase-admin/firestore");
