@@ -11,11 +11,19 @@ function normalizeFirebasePrivateKey(value) {
   const diagnostic = "FIREBASE_PRIVATE_KEY must be a valid PEM private key.";
   if (typeof value !== "string") throw new Error(diagnostic);
 
-  const privateKey = value
+  let privateKey = value
     .replace(/\\r\\n/g, "\n")
     .replace(/\\n/g, "\n")
     .replace(/\r\n?/g, "\n")
     .trim();
+  if ((privateKey.startsWith('"') && privateKey.endsWith('"'))
+    || (privateKey.startsWith("'") && privateKey.endsWith("'"))) {
+    privateKey = privateKey.slice(1, -1)
+      .replace(/\\r\\n/g, "\n")
+      .replace(/\\n/g, "\n")
+      .replace(/\r\n?/g, "\n")
+      .trim();
+  }
   if (!privateKey.startsWith("-----BEGIN PRIVATE KEY-----")
     || !privateKey.endsWith("-----END PRIVATE KEY-----")) {
     throw new Error(diagnostic);

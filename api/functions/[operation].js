@@ -79,7 +79,11 @@ module.exports = async function callableApi(req, res) {
       ? error.message
       : "The server could not complete the request.";
     if (code === "internal") {
-      console.error("[FUW-CLMIS API] Callable failed", { operation, code });
+      console.error("[FUW-CLMIS API] Callable failed", {
+        operation,
+        code,
+        message: error && error.message ? error.message : String(error)
+      });
     }
     return sendError(res, HTTP_STATUS[code], code, message, code === "internal" ? undefined : error.details);
   }
