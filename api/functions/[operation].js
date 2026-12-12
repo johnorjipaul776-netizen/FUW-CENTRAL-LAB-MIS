@@ -70,7 +70,8 @@ module.exports = async function callableApi(req, res) {
   try {
     const data = await callable.run({
       data: req.body.data,
-      auth: { uid: decodedToken.uid, token: decodedToken }
+      auth: { uid: decodedToken.uid, token: decodedToken },
+      rawRequest: req
     });
     return res.status(200).json({ data });
   } catch (error) {

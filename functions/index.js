@@ -6,6 +6,7 @@ const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue, Timestamp, AggregateField } = require("firebase-admin/firestore");
+const { isIP } = require("net");
 
 function normalizeFirebasePrivateKey(value) {
   const diagnostic = "FIREBASE_PRIVATE_KEY must be a valid PEM private key.";
@@ -69,6 +70,10 @@ const STATUSES = ["active", "suspended"];
 const crypto = require("crypto");
 const OPERATION_LEASE_MS = 10 * 60 * 1000;
 const MAX_OPERATION_ATTEMPTS = 8;
+const MAX_PASSWORD_SETUP_EMAIL_ATTEMPTS = 8;
+const FIREBASE_WEB_API_KEY = typeof process !== "undefined" && process.env
+  ? process.env.FIREBASE_WEB_API_KEY || ""
+  : "";
 
 async function requireAdmin(req) {
   const uid = req.auth && req.auth.uid;
@@ -2640,6 +2645,7 @@ exports.releaseEquipmentSafetyHold = onCall(async req => {
 
 const operationCollection = () => db.collection("adminOperations");
 const reconciliationCollection = () => db.collection("adminReconciliations");
+const passwordSetupEmailCollection = () => db.collection("passwordSetupEmailOperations");
 const sequenceRef = db.doc("system/adminOperationSequence");
 const workerLockRef = db.doc("system/adminOperationWorker");
 
@@ -3163,6 +3169,222 @@ async function recordReconciliationFailure(signalRef, ownerId, generation, claim
   });
 }
 
+function passwordSetupRequestIp(req) {
+  const rawRequest = req && req.rawRequest;
+  const directIp = typeof rawRequest?.ip === "string" ? rawRequest.ip.trim() : "";
+  if (isIP(directIp)) return directIp;
+  const forwarded = rawRequest?.headers?.["x-forwarded-for"];
+  const forwardedIp = typeof forwarded === "string" ? forwarded.split(",")[0].trim() : "";
+  return isIP(forwardedIp) ? forwardedIp : "";
+}
+
+async function sendFirebasePasswordSetupEmail(uid, expectedEmail, userIp) {
+  if (!FIREBASE_WEB_API_KEY) return { accepted: false, retryable: false, failureCode: "configuration_missing" };
+  if (!isIP(userIp)) return { accepted: false, retryable: false, failureCode: "request_context_missing" };
+
+  let user;
+  try { user = await auth.getUser(uid); }
+  catch (error) {
+    if (error?.code === "auth/user-not-found") {
+      return { accepted: false, retryable: false, failureCode: "account_unavailable" };
+    }
+    return { accepted: false, retryable: true, failureCode: "temporary_service_failure" };
+  }
+  const email = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
+  if (!email || email !== expectedEmail.trim().toLowerCase()) {
+    return { accepted: false, retryable: false, failureCode: "account_mismatch" };
+  }
+
+  try {
+    const response = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({
+          requestType: "PASSWORD_RESET",
+          email,
+          userIp,
+          returnOobLink: false
+        })
+      }
+    );
+    if (response.ok) return { accepted: true, retryable: false };
+    let firebaseErrorCode = "";
+    try {
+      const body = await response.json();
+      const code = body && body.error && body.error.message;
+      if (typeof code === "string" && /^[A-Z0-9_]+$/.test(code)) firebaseErrorCode = code;
+    } catch (_) { /* Error bodies are optional and are never logged or persisted. */ }
+    const retryable = response.status === 429 || response.status >= 500
+      || firebaseErrorCode === "TOO_MANY_ATTEMPTS_TRY_LATER";
+    return {
+      accepted: false,
+      retryable,
+      failureCode: retryable ? "temporary_service_failure"
+        : firebaseErrorCode === "OPERATION_NOT_ALLOWED" ? "email_action_not_enabled" : "request_rejected"
+    };
+  } catch (_) {
+    return { accepted: false, retryable: true, failureCode: "temporary_service_failure" };
+  }
+}
+
+async function nextPasswordSetupEmailJob(now) {
+  const [pendingSnap, sendingSnap] = await Promise.all([
+    passwordSetupEmailCollection().where("state", "==", "pending").get(),
+    passwordSetupEmailCollection().where("state", "==", "sending").get()
+  ]);
+  const jobs = [...pendingSnap.docs, ...sendingSnap.docs]
+    .filter(doc => {
+      const data = doc.data();
+      if (data.state === "pending") return !data.nextAttemptAt || data.nextAttemptAt.toMillis() <= now;
+      return data.attemptStartedAt && data.attemptStartedAt.toMillis() <= now - OPERATION_LEASE_MS;
+    })
+    .sort((a, b) => (a.data().createdAt?.toMillis?.() || 0) - (b.data().createdAt?.toMillis?.() || 0));
+
+  for (const job of jobs) {
+    const data = job.data();
+    if (!UID_RE.test(data.targetUid || "") || job.ref.id !== data.targetUid
+      || !OPERATION_ID_RE.test(data.operationId || "")) continue;
+    const [profileSnap, operationSnap] = await Promise.all([
+      db.doc(`users/${data.targetUid}`).get(),
+      operationCollection().doc(data.operationId).get()
+    ]);
+    if (profileSnap.exists && operationSnap.exists
+      && profileSnap.data().provisioningId === data.operationId
+      && operationSnap.data().actorUid === profileSnap.data().createdBy
+      && operationSnap.data().targetUid === data.targetUid
+      && operationSnap.data().type === "role"
+      && operationSnap.data().from === null
+      && operationSnap.data().state === "synchronized") return job;
+  }
+  return null;
+}
+
+async function claimPasswordSetupEmailAttempt(emailRef, ownerId, generation) {
+  return db.runTransaction(async tx => {
+    const initial = await tx.get(emailRef);
+    if (!initial.exists) return null;
+    const data = initial.data();
+    if (!UID_RE.test(data.targetUid || "") || emailRef.id !== data.targetUid
+      || !OPERATION_ID_RE.test(data.operationId || "")) return { invalid: true };
+    const [lockSnap, profileSnap, operationSnap] = await Promise.all([
+      tx.get(workerLockRef),
+      tx.get(db.doc(`users/${data.targetUid}`)),
+      tx.get(operationCollection().doc(data.operationId))
+    ]);
+    if (!lockSnap.exists || lockSnap.data().ownerId !== ownerId
+      || lockSnap.data().generation !== generation
+      || lockSnap.data().leaseExpiresAt.toMillis() <= Date.now()) return null;
+    if (!profileSnap.exists || !operationSnap.exists
+      || profileSnap.data().provisioningId !== data.operationId
+      || operationSnap.data().actorUid !== profileSnap.data().createdBy
+      || operationSnap.data().targetUid !== data.targetUid
+      || operationSnap.data().type !== "role"
+      || operationSnap.data().from !== null) return { invalid: true };
+    if (operationSnap.data().state !== "synchronized") return { notReady: true };
+
+    const now = Date.now();
+    const due = data.state === "pending"
+      && (!data.nextAttemptAt || data.nextAttemptAt.toMillis() <= now);
+    const stale = data.state === "sending"
+      && data.attemptStartedAt?.toMillis() <= now - OPERATION_LEASE_MS;
+    if (!due && !stale) return null;
+    if (!Number.isSafeInteger(data.attempts) || data.attempts < 0
+      || data.attempts >= MAX_PASSWORD_SETUP_EMAIL_ATTEMPTS) {
+      tx.update(emailRef, {
+        state: "failed", retryable: false, failureCode: "attempt_limit_reached",
+        requestIp: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp()
+      });
+      tx.update(db.doc(`users/${data.targetUid}`), {
+        passwordSetupEmailStatus: "failed", passwordSetupEmailRetryable: false,
+        passwordSetupEmailFailureCode: "attempt_limit_reached",
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      return { invalid: true };
+    }
+
+    const attempts = data.attempts + 1;
+    tx.update(emailRef, {
+      state: "sending", attempts, attemptStartedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    tx.update(db.doc(`users/${data.targetUid}`), {
+      passwordSetupEmailStatus: "pending",
+      passwordSetupEmailRetryable: true,
+      passwordSetupEmailAttempts: attempts,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    return { attempts, targetUid: data.targetUid, operationId: data.operationId, requestIp: data.requestIp };
+  });
+}
+
+async function recordPasswordSetupEmailResult(emailRef, ownerId, generation, claim, result) {
+  return db.runTransaction(async tx => {
+    const [lockSnap, emailSnap] = await Promise.all([tx.get(workerLockRef), tx.get(emailRef)]);
+    if (!lockSnap.exists || lockSnap.data().ownerId !== ownerId
+      || lockSnap.data().generation !== generation
+      || lockSnap.data().leaseExpiresAt.toMillis() <= Date.now()
+      || !emailSnap.exists || emailSnap.data().state !== "sending"
+      || emailSnap.data().attempts !== claim.attempts) return false;
+    const profileRef = db.doc(`users/${claim.targetUid}`);
+    const profileSnap = await tx.get(profileRef);
+    if (!profileSnap.exists || profileSnap.data().provisioningId !== claim.operationId) return false;
+
+    if (result.accepted) {
+      tx.update(emailRef, {
+        state: "accepted", retryable: false, acceptedAt: FieldValue.serverTimestamp(),
+        requestIp: FieldValue.delete(), nextAttemptAt: FieldValue.delete(),
+        failureCode: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp()
+      });
+      tx.update(profileRef, {
+        passwordSetupEmailStatus: "accepted", passwordSetupEmailRetryable: false,
+        passwordSetupEmailAcceptedAt: FieldValue.serverTimestamp(),
+        passwordSetupEmailFailureCode: FieldValue.delete(),
+        passwordSetupEmailAttempts: claim.attempts,
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      return true;
+    }
+
+    const retryable = result.retryable === true && claim.attempts < MAX_PASSWORD_SETUP_EMAIL_ATTEMPTS;
+    const delayMs = Math.min(60 * 60 * 1000, 30 * 1000 * (2 ** Math.min(claim.attempts - 1, 7)));
+    const failureCode = result.failureCode || "request_failed";
+    tx.update(emailRef, {
+      state: retryable ? "pending" : "failed",
+      retryable,
+      failureCode,
+      ...(retryable ? { nextAttemptAt: Timestamp.fromMillis(Date.now() + delayMs) } : {
+        nextAttemptAt: FieldValue.delete(), requestIp: FieldValue.delete()
+      }),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    tx.update(profileRef, {
+      passwordSetupEmailStatus: retryable ? "pending" : "failed",
+      passwordSetupEmailRetryable: retryable,
+      passwordSetupEmailFailureCode: failureCode,
+      passwordSetupEmailAttempts: claim.attempts,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    return true;
+  });
+}
+
+async function processPasswordSetupEmailJob(emailSnap, ownerId, generation) {
+  const claim = await claimPasswordSetupEmailAttempt(emailSnap.ref, ownerId, generation);
+  if (!claim || claim.notReady || claim.invalid) return false;
+  const profileSnap = await db.doc(`users/${claim.targetUid}`).get();
+  const expectedEmail = profileSnap.exists && typeof profileSnap.data().email === "string"
+    ? profileSnap.data().email.trim().toLowerCase()
+    : "";
+  const result = expectedEmail
+    ? await sendFirebasePasswordSetupEmail(claim.targetUid, expectedEmail, claim.requestIp)
+    : { accepted: false, retryable: false, failureCode: "account_unavailable" };
+  await recordPasswordSetupEmailResult(emailSnap.ref, ownerId, generation, claim, result);
+  return true;
+}
+
 async function drainAdminOperations() {
   const ownerId = crypto.randomUUID();
   const generation = await acquireOperationLease(ownerId);
@@ -3206,16 +3428,29 @@ async function drainAdminOperations() {
         // Keep per-user sequence order while allowing unrelated users' ready operations through.
         blockedUids.add(uid);
       }
-      if (!opSnap) break;
-      const claim = await claimOperationAttempt(opSnap.ref, ownerId, generation);
-      if (!claim) break;
-      if (claim.needsAttention) { processed++; continue; }
+      if (opSnap) {
+        const claim = await claimOperationAttempt(opSnap.ref, ownerId, generation);
+        if (!claim) break;
+        if (claim.needsAttention) { processed++; continue; }
+        try {
+          await processOneAdminOperation(opSnap, ownerId, generation);
+          processed++;
+        } catch (error) {
+          try { await recordOperationFailure(opSnap.ref, ownerId, generation, claim.attempts, error); }
+          catch (_) { /* A failed failure-record write leaves the operation pending for scheduled recovery. */ }
+          break;
+        }
+        continue;
+      }
+
+      const emailSnap = await nextPasswordSetupEmailJob(now);
+      if (!emailSnap) break;
       try {
-        await processOneAdminOperation(opSnap, ownerId, generation);
+        const didProcess = await processPasswordSetupEmailJob(emailSnap, ownerId, generation);
+        if (!didProcess) break;
         processed++;
-      } catch (error) {
-        try { await recordOperationFailure(opSnap.ref, ownerId, generation, claim.attempts, error); }
-        catch (_) { /* A failed failure-record write leaves the operation pending for scheduled recovery. */ }
+      } catch (_) {
+        // The durable sending record becomes eligible for recovery when its lease expires.
         break;
       }
     }
@@ -3457,7 +3692,7 @@ exports.adminCreateUser = onCall(async req => {
 
   let user;
   try {
-    // Random throwaway password: the person sets their own through the reset link below.
+    // The person sets their password through Firebase's built-in reset email.
     user = await auth.createUser({ email, displayName, password: require("crypto").randomBytes(24).toString("base64url") });
   } catch (e) {
     if (e.code === "auth/email-already-exists") throw new HttpsError("already-exists", "An account with this email already exists.");
@@ -3467,12 +3702,15 @@ exports.adminCreateUser = onCall(async req => {
   const provisioningId = require("crypto").randomUUID();
   const auditRef = db.collection("auditLogs").doc();
   const operationRef = operationCollection().doc(provisioningId);
+  const passwordEmailRef = passwordSetupEmailCollection().doc(user.uid);
   try {
     await db.runTransaction(async tx => {
-      const [existing, sequenceSnap, existingOperation] = await Promise.all([
-        tx.get(profileRef), tx.get(sequenceRef), tx.get(operationRef)
+      const [existing, sequenceSnap, existingOperation, existingPasswordEmail] = await Promise.all([
+        tx.get(profileRef), tx.get(sequenceRef), tx.get(operationRef), tx.get(passwordEmailRef)
       ]);
-      if (existing.exists || existingOperation.exists) throw new HttpsError("already-exists", "A profile already exists for this account.");
+      if (existing.exists || existingOperation.exists || existingPasswordEmail.exists) {
+        throw new HttpsError("already-exists", "A profile already exists for this account.");
+      }
       const previousSequence = sequenceSnap.exists ? sequenceSnap.data().value : 0;
       if (!Number.isSafeInteger(previousSequence) || previousSequence < 0 || previousSequence >= Number.MAX_SAFE_INTEGER) {
         throw new HttpsError("failed-precondition", "Operation sequence is invalid; manual reconciliation is required.");
@@ -3483,6 +3721,8 @@ exports.adminCreateUser = onCall(async req => {
         uid: user.uid, email, displayName, role, status: "active", staffId, department,
         provisioningId, lastAdminOperationId: provisioningId,
         lastAdminOperationSequence: sequence, recentAdminOperationIds: [provisioningId],
+        passwordSetupEmailStatus: "pending", passwordSetupEmailRetryable: true,
+        passwordSetupEmailAttempts: 0,
         createdBy: actor.uid, createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
       });
@@ -3493,23 +3733,36 @@ exports.adminCreateUser = onCall(async req => {
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
       });
+      tx.create(passwordEmailRef, {
+        operationId: provisioningId, targetUid: user.uid,
+        state: "pending", retryable: true, attempts: 0, manualRetryCount: 0,
+        requestIp: passwordSetupRequestIp(req),
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
       tx.set(auditRef, auditRecord(req, "user.create", "users", user.uid, {
         role, email, operationId: provisioningId, sequence
       }, actor.role));
     });
   } catch (e) {
     const failures = [];
-    // A transaction acknowledgement can be lost after commit. Continue if both records carry
-    // this invocation's ID; otherwise clean up only records created by this invocation.
+    // A transaction acknowledgement can be lost after commit. Continue only if all
+    // provisioning records carry this invocation's ID; otherwise clean up owned records.
     let ownsProfile = false;
     let ownsOperation = false;
+    let ownsPasswordEmail = false;
     let committed = false;
     try {
-      const [current, currentOperation] = await Promise.all([profileRef.get(), operationRef.get()]);
+      const [current, currentOperation, currentPasswordEmail] = await Promise.all([
+        profileRef.get(), operationRef.get(), passwordEmailRef.get()
+      ]);
       ownsProfile = current.exists && current.data().provisioningId === provisioningId;
       ownsOperation = currentOperation.exists && currentOperation.data().operationId === provisioningId
         && currentOperation.data().targetUid === user.uid;
-      committed = ownsProfile && ownsOperation;
+      ownsPasswordEmail = currentPasswordEmail.exists
+        && currentPasswordEmail.data().operationId === provisioningId
+        && currentPasswordEmail.data().targetUid === user.uid;
+      committed = ownsProfile && ownsOperation && ownsPasswordEmail;
     } catch (_) {
       throw new HttpsError("internal", "Account provisioning outcome is uncertain; do not retry until an administrator verifies the account and operation records.");
     }
@@ -3519,6 +3772,9 @@ exports.adminCreateUser = onCall(async req => {
       }
       if (ownsOperation) {
         try { await operationRef.delete(); } catch (_) { failures.push("operation cleanup"); }
+      }
+      if (ownsPasswordEmail) {
+        try { await passwordEmailRef.delete(); } catch (_) { failures.push("password email cleanup"); }
       }
       if (ownsProfile) {
         try { await auditRef.delete(); } catch (_) { failures.push("audit cleanup"); }
@@ -3549,13 +3805,122 @@ exports.adminCreateUser = onCall(async req => {
     }
   } catch (_) { /* The operation ID remains available for later administrator lookup. */ }
 
-  // Reset-link failure is recoverable: provisioning is complete, and no link is logged or stored.
+  const roleSynchronizationStatus = operationStatus.operationState === "synchronized"
+    ? "completed"
+    : operationStatus.reconciliationRequired || operationStatus.operationState === "needs_attention"
+      ? "failed"
+      : "pending";
+  let passwordSetupEmailStatus = "pending";
+  let passwordSetupEmailRetryable = true;
+  let passwordSetupEmailFailureCode;
+  let passwordSetupEmailAttempts = 0;
+  let passwordSetupEmailManualRetryAvailable = false;
   try {
-    const resetLink = await auth.generatePasswordResetLink(email);
-    return { uid: user.uid, resetLink, resetLinkGenerated: true, ...operationStatus };
-  } catch (_) {
-    return { uid: user.uid, resetLink: null, resetLinkGenerated: false, message: "Account created. Generate a password reset link separately.", ...operationStatus };
+    const [profileSnap, emailSnap] = await Promise.all([profileRef.get(), passwordEmailRef.get()]);
+    if (profileSnap.exists) {
+      const profile = profileSnap.data();
+      passwordSetupEmailStatus = profile.passwordSetupEmailStatus || "pending";
+      passwordSetupEmailRetryable = profile.passwordSetupEmailRetryable === true;
+      passwordSetupEmailFailureCode = profile.passwordSetupEmailFailureCode;
+      passwordSetupEmailAttempts = profile.passwordSetupEmailAttempts || 0;
+      passwordSetupEmailManualRetryAvailable = emailSnap.exists
+        && emailSnap.data().state === "failed"
+        && (emailSnap.data().manualRetryCount || 0) < 3;
+    }
+  } catch (_) { /* The durable outbox and scheduled worker retain the request state. */ }
+  return {
+    uid: user.uid,
+    ...operationStatus,
+    accountCreationStatus: "created",
+    roleSynchronizationStatus,
+    passwordSetupEmailStatus,
+    passwordSetupEmailRetryable,
+    passwordSetupEmailAttempts,
+    passwordSetupEmailManualRetryAvailable,
+    ...(passwordSetupEmailFailureCode ? { passwordSetupEmailFailureCode } : {})
+  };
+});
+
+exports.requestPasswordSetupEmail = onCall(async req => {
+  await requireAdmin(req);
+  const data = requestData(req);
+  const uid = validateUid(data.uid);
+  const operationId = validateOperationId(data.operationId);
+  const profileRef = db.doc(`users/${uid}`);
+  const operationRef = operationCollection().doc(operationId);
+  const emailRef = passwordSetupEmailCollection().doc(uid);
+  const [profileSnap, operationSnap, emailSnap] = await Promise.all([
+    profileRef.get(), operationRef.get(), emailRef.get()
+  ]);
+  if (!profileSnap.exists || !operationSnap.exists || !emailSnap.exists
+    || profileSnap.data().provisioningId !== operationId
+    || operationSnap.data().actorUid !== profileSnap.data().createdBy
+    || operationSnap.data().targetUid !== uid
+    || operationSnap.data().type !== "role"
+    || operationSnap.data().from !== null
+    || emailSnap.data().targetUid !== uid
+    || emailSnap.data().operationId !== operationId) {
+    throw new HttpsError("not-found", "Password setup request is unavailable.");
   }
+
+  if (emailSnap.data().state === "failed") {
+    const userIp = passwordSetupRequestIp(req);
+    if (!userIp) throw new HttpsError("failed-precondition", "A valid request context is required to retry password setup.");
+    await db.runTransaction(async tx => {
+      const [currentProfile, currentOperation, currentEmail] = await Promise.all([
+        tx.get(profileRef), tx.get(operationRef), tx.get(emailRef)
+      ]);
+      if (!currentProfile.exists || !currentOperation.exists || !currentEmail.exists
+        || currentProfile.data().provisioningId !== operationId
+        || currentOperation.data().actorUid !== currentProfile.data().createdBy
+        || currentOperation.data().targetUid !== uid
+        || currentOperation.data().type !== "role"
+        || currentOperation.data().from !== null
+        || currentOperation.data().state !== "synchronized"
+        || currentEmail.data().targetUid !== uid
+        || currentEmail.data().operationId !== operationId) {
+        throw new HttpsError("failed-precondition", "Password setup request is not ready to retry.");
+      }
+      if (currentEmail.data().state !== "failed") return;
+      const manualRetryCount = currentEmail.data().manualRetryCount || 0;
+      if (!Number.isSafeInteger(manualRetryCount) || manualRetryCount < 0 || manualRetryCount >= 3) {
+        throw new HttpsError("resource-exhausted", "Password setup retry limit reached; operator intervention is required.");
+      }
+      tx.update(emailRef, {
+        state: "pending", retryable: true, attempts: 0,
+        manualRetryCount: manualRetryCount + 1,
+        requestIp: userIp, nextAttemptAt: FieldValue.delete(),
+        failureCode: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp()
+      });
+      tx.update(profileRef, {
+        passwordSetupEmailStatus: "pending", passwordSetupEmailRetryable: true,
+        passwordSetupEmailAttempts: 0, passwordSetupEmailFailureCode: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+    });
+  }
+
+  try { await drainAdminOperations(); } catch (_) { /* The scheduled reconciler retains the durable request. */ }
+  const currentProfile = await profileRef.get();
+  const currentEmail = await emailRef.get();
+  if (!currentProfile.exists || !currentEmail.exists) {
+    throw new HttpsError("internal", "Password setup request status is unavailable.");
+  }
+  const emailData = currentEmail.data();
+  const manualRetryCount = emailData.manualRetryCount || 0;
+  return {
+    uid,
+    operationId,
+    passwordSetupEmailStatus: currentProfile.data().passwordSetupEmailStatus || "pending",
+    passwordSetupEmailRetryable: currentProfile.data().passwordSetupEmailRetryable === true,
+    passwordSetupEmailAttempts: currentProfile.data().passwordSetupEmailAttempts || 0,
+    passwordSetupEmailManualRetryAvailable: emailData.state === "failed"
+      && Number.isSafeInteger(manualRetryCount) && manualRetryCount < 3,
+    ...(currentProfile.data().passwordSetupEmailFailureCode
+      ? { passwordSetupEmailFailureCode: currentProfile.data().passwordSetupEmailFailureCode }
+      : {}),
+    alreadyRequested: emailData.state === "accepted" || emailData.state === "pending" || emailData.state === "sending"
+  };
 });
 
 exports.setUserRole = onCall(async req => {

@@ -51,7 +51,7 @@ page.innerHTML = `
       </div>
     </form>
     <div id="create-user-message" aria-live="polite"></div>
-    <div id="reset-link-result" aria-live="polite"></div>
+    <div id="password-setup-email-result" aria-live="polite"></div>
   </section>
   <section class="card stack" aria-label="User directory">
     <div class="row" style="flex-wrap:wrap;gap:var(--s3)">
@@ -73,9 +73,10 @@ const resultsElement = document.getElementById("user-results");
 const createForm = document.getElementById("create-user-form");
 const createSubmit = document.getElementById("create-user-submit");
 const createMessage = document.getElementById("create-user-message");
-const resetLinkResult = document.getElementById("reset-link-result");
+const passwordSetupEmailResult = document.getElementById("password-setup-email-result");
 
 const createUserCall = httpsCallable(functions, "adminCreateUser");
+const requestPasswordSetupEmailCall = httpsCallable(functions, "requestPasswordSetupEmail");
 const setUserRoleCall = httpsCallable(functions, "setUserRole");
 const setUserStatusCall = httpsCallable(functions, "setUserStatus");
 const getAdminOperationStatusCall = httpsCallable(functions, "getAdminOperationStatus");
@@ -85,7 +86,6 @@ const requestAdminOperationReconciliationCall = httpsCallable(functions, "reques
 let profiles = [];
 let hasLoaded = false;
 let creatingUser = false;
-let temporaryResetLink = null;
 let requestedRefreshVersion = 0;
 let completedRefreshVersion = 0;
 let activeRefresh = null;
@@ -249,7 +249,13 @@ function showOperationOutcome(result, operationId, actionLabel) {
     return;
   }
   if (result.reconciliationRequired || state === "needs_attention" || reconciliationStatus === "required" || reconciliationStatus.endsWith("needs_attention")) {
-    createMessage.innerHTML = `${alertBox("warning", "Administrator follow-up required", `The ${actionLabel} was accepted, but Authentication synchronization needs reconciliation. Request a bounded retry or escalate for manual review.`)}
+    const title = actionLabel === "account creation"
+      ? "Account created; role synchronization needs administrator action"
+      : "Administrator follow-up required";
+    const description = actionLabel === "account creation"
+      ? "The account and profile were created, but role synchronization needs reconciliation. Request a bounded retry or escalate for manual review."
+      : `The ${actionLabel} was accepted, but Authentication synchronization needs reconciliation. Request a bounded retry or escalate for manual review.`;
+    createMessage.innerHTML = `${alertBox("warning", title, description)}
       <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">
         ${operationActionButton("check", id, "Check status")}
         ${operationActionButton("reconcile", id, "Request reconciliation")}
@@ -258,7 +264,13 @@ function showOperationOutcome(result, operationId, actionLabel) {
   }
   const reconciliationPending = String(result.reconciliationStatus || "").endsWith("pending");
   if (result.pending || state === "pending" || reconciliationPending) {
-    createMessage.innerHTML = `${alertBox("info", "Profile update accepted; Authentication sync pending", `The ${actionLabel} is saved in the user profile. Authentication synchronization has not yet been confirmed.`)}
+    const title = actionLabel === "account creation"
+      ? "Account created; role synchronization pending"
+      : "Profile update accepted; Authentication sync pending";
+    const description = actionLabel === "account creation"
+      ? "The Authentication account and Firestore profile were created. Role synchronization is still pending."
+      : `The ${actionLabel} is saved in the user profile. Authentication synchronization has not yet been confirmed.`;
+    createMessage.innerHTML = `${alertBox("info", title, description)}
       <div class="row" style="flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">${operationActionButton("check", id, "Check status")}</div>`;
     return;
   }
@@ -266,8 +278,53 @@ function showOperationOutcome(result, operationId, actionLabel) {
     createMessage.innerHTML = alertBox("warning", "Update complete; session revocation needs follow-up", "The profile and Authentication state were synchronized, but refresh-token revocation needs administrative follow-up. Existing ID tokens may remain valid until they expire.");
     toast("Update complete; session revocation needs follow-up.");
   } else {
-    createMessage.innerHTML = alertBox("success", "Update complete", `The ${actionLabel} and Authentication synchronization completed.`);
+    const title = actionLabel === "account creation"
+      ? "Account created; role synchronization completed"
+      : "Update complete";
+    const description = actionLabel === "account creation"
+      ? "The Authentication account, Firestore profile and role synchronization are complete."
+      : `The ${actionLabel} and Authentication synchronization completed.`;
+    createMessage.innerHTML = alertBox("success", title, description);
     toast(`${actionLabel} complete.`, "success");
+  }
+}
+
+function showPasswordSetupEmailOutcome(result) {
+  const status = result.passwordSetupEmailStatus;
+  const canCheck = result.uid && result.operationId;
+  const checkButton = canCheck
+    ? `<button class="btn btn--outline" type="button" data-password-email-retry data-user-uid="${esc(result.uid)}" data-operation-id="${esc(result.operationId)}">Check email request status</button>`
+    : "";
+  if (status === "accepted") {
+    passwordSetupEmailResult.innerHTML = alertBox("success", "Password setup email request accepted", "Firebase accepted the password setup email request. Inbox delivery is not confirmed.");
+  } else if (status === "pending") {
+    passwordSetupEmailResult.innerHTML = `${alertBox("info", "Password setup email pending", "The password setup email request is queued or awaiting retry. Inbox delivery is not yet confirmed.")}
+      ${checkButton ? `<div class="row" style="margin-top:var(--s2)">${checkButton}</div>` : ""}`;
+  } else {
+    const retry = result.passwordSetupEmailManualRetryAvailable && canCheck
+      ? `<button class="btn btn--outline" type="button" data-password-email-retry data-user-uid="${esc(result.uid)}" data-operation-id="${esc(result.operationId)}">Retry password setup email</button>` : "";
+    passwordSetupEmailResult.innerHTML = `${alertBox("danger", "Password setup email failed; administrator action required", "Firebase did not accept the email request. Check the Firebase Authentication configuration, then retry if available.")}
+      ${retry ? `<div class="row" style="margin-top:var(--s2)">${retry}</div>` : ""}`;
+  }
+}
+
+async function retryPasswordSetupEmail(button) {
+  const uid = button.dataset.userUid;
+  const operationId = button.dataset.operationId;
+  if (!uid || !operationId || button.disabled) return;
+  button.disabled = true;
+  const originalText = button.textContent;
+  button.textContent = originalText.startsWith("Check") ? "Checking…" : "Retrying…";
+  try {
+    const response = await requestPasswordSetupEmailCall({ uid, operationId });
+    showPasswordSetupEmailOutcome(response.data || {});
+  } catch (error) {
+    passwordSetupEmailResult.innerHTML = alertBox("danger", "Could not confirm password setup email status", mutationFailureMessage(error));
+  } finally {
+    if (button.isConnected) {
+      button.disabled = false;
+      button.textContent = originalText;
+    }
   }
 }
 
@@ -465,48 +522,6 @@ function loadProfiles({ afterMutation = false } = {}) {
   return completion;
 }
 
-function clearResetLinkResult() {
-  temporaryResetLink = null;
-  resetLinkResult.replaceChildren();
-}
-
-function showResetLinkResult(link) {
-  clearResetLinkResult();
-  temporaryResetLink = link;
-  resetLinkResult.innerHTML = `
-    <div class="alert alert--info" role="region" aria-label="Temporary password reset link">
-      <div style="width:100%">
-        <strong>Password reset link — share securely</strong>
-        <p class="text-sm">This one-time link is shown temporarily. Copy it now or select the text to copy manually.</p>
-        <label class="field__label" for="temporary-reset-link">Temporary reset link</label>
-        <textarea class="textarea" id="temporary-reset-link" rows="3" readonly>${esc(link)}</textarea>
-        <div class="row" style="justify-content:flex-end;flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)">
-          <button class="btn btn--outline" id="copy-reset-link" type="button">Copy Link</button>
-          <button class="btn btn--outline" id="dismiss-reset-link" type="button">Dismiss</button>
-        </div>
-        <p class="text-sm" id="copy-reset-link-status" aria-live="polite"></p>
-      </div>
-    </div>`;
-
-  const linkField = document.getElementById("temporary-reset-link");
-  const copyButton = document.getElementById("copy-reset-link");
-  const dismissButton = document.getElementById("dismiss-reset-link");
-  const copyStatus = document.getElementById("copy-reset-link-status");
-  dismissButton.addEventListener("click", clearResetLinkResult, { once: true });
-  copyButton.addEventListener("click", async () => {
-    if (!temporaryResetLink) return;
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
-      await navigator.clipboard.writeText(temporaryResetLink);
-      copyStatus.textContent = "Link copied. Dismiss this panel when finished.";
-    } catch (_) {
-      linkField.focus();
-      linkField.select();
-      copyStatus.textContent = "Clipboard access is unavailable. The link is selected; copy it manually, then dismiss this panel.";
-    }
-  });
-}
-
 function setCreatePending(pending) {
   creatingUser = pending;
   for (const control of createForm.elements) control.disabled = pending;
@@ -516,7 +531,7 @@ function setCreatePending(pending) {
 createForm.addEventListener("submit", async event => {
   event.preventDefault();
   if (creatingUser) return;
-  clearResetLinkResult();
+  passwordSetupEmailResult.replaceChildren();
   createMessage.innerHTML = "";
   if (!createForm.reportValidity()) return;
 
@@ -547,13 +562,7 @@ createForm.addEventListener("submit", async event => {
       operationId: result.operationId,
       state: result.operationState || result.state || (result.pending ? "pending" : "synchronized")
     }, result.operationId, "account creation");
-    if (typeof result.resetLink === "string" && result.resetLink) {
-      showResetLinkResult(result.resetLink);
-      toast("User account created.", "success");
-    } else {
-      resetLinkResult.innerHTML = alertBox("info", "Password setup needs follow-up", "The account exists, but no password reset link was generated. Follow up administratively; this account creation was successful.");
-      toast("Account created. Password setup needs administrative follow-up.");
-    }
+    showPasswordSetupEmailOutcome(result);
   } catch (error) {
     const failure = creationFailure(error);
     createMessage.innerHTML = alertBox("danger", failure.title, failure.message);
@@ -642,9 +651,13 @@ createMessage.addEventListener("click", event => {
   if (button && !button.disabled) void handleOperationAction(button);
 });
 
+passwordSetupEmailResult.addEventListener("click", event => {
+  const button = event.target.closest("button[data-password-email-retry]");
+  if (button && !button.disabled) void retryPasswordSetupEmail(button);
+});
+
 searchInput.addEventListener("input", () => {
   if (hasLoaded) renderProfiles();
 });
 refreshButton.addEventListener("click", loadProfiles);
-window.addEventListener("pagehide", clearResetLinkResult, { once: true });
 await loadProfiles();

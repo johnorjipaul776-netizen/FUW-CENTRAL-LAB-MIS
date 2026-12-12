@@ -62,7 +62,8 @@ const TEST_EXPORTS = `\nmodule.exports.__test = {
   assignSampleTest: exports.assignSampleTest,
   recordTestResult: exports.recordTestResult,
   reviewTestResult: exports.reviewTestResult,
-  adminCreateUser: exports.adminCreateUser
+  adminCreateUser: exports.adminCreateUser,
+  requestPasswordSetupEmail: exports.requestPasswordSetupEmail
 };\n`;
 
 class FakeTimestamp {
@@ -210,6 +211,8 @@ class MemoryAuth {
   constructor() {
     this.users = new Map();
     this.createAttempts = 0;
+    this.createdPasswords = [];
+    this.resetLinkGenerations = 0;
     this.claimWrites = 0;
     this.disabledWrites = 0;
     this.revocations = 0;
@@ -250,7 +253,7 @@ class MemoryAuth {
     return { started, release: releaseResolve };
   }
   async revokeRefreshTokens() { this.revocations++; }
-  async createUser({ email, displayName }) {
+  async createUser({ email, displayName, password }) {
     this.createAttempts++;
     if ([...this.users.values()].some(user => user.email === email)) {
       const error = new Error("duplicate email");
@@ -258,18 +261,37 @@ class MemoryAuth {
       throw error;
     }
     const uid = `test-user-${this.createAttempts}`;
+    this.createdPasswords.push(password);
     this.users.set(uid, { uid, email, displayName, disabled: false, customClaims: {} });
     return { uid, email, displayName };
   }
-  async generatePasswordResetLink(email) { return `https://reset.invalid/${encodeURIComponent(email)}`; }
+  async generatePasswordResetLink(email) {
+    this.resetLinkGenerations++;
+    return `https://reset.invalid/${encodeURIComponent(email)}`;
+  }
   async deleteUser(uid) { this.users.delete(uid); }
 }
 
-function makeHarness() {
+function makeHarness({ fetchResponses = [], webApiKey = "test-web-api-key" } = {}) {
   const db = new MemoryFirestore();
   const auth = new MemoryAuth();
   const sdkCalls = { initializeApp: 0, getFirestore: 0, getAuth: 0 };
   const clock = { now: 1_800_000_000_000 };
+  const fetchCalls = [];
+  let fetchResponseBodyReads = 0;
+  let fetchResponseIndex = 0;
+  const fakeFetch = async (url, options) => {
+    fetchCalls.push({ url, options });
+    const response = fetchResponses[fetchResponseIndex++] || { ok: true, status: 200 };
+    return {
+      ok: response.ok,
+      status: response.status,
+      async json() {
+        fetchResponseBodyReads++;
+        throw new Error("The email API response body must not be exposed.");
+      }
+    };
+  };
   class ControlledDate extends Date { static now() { return clock.now; } }
   const firestoreSdk = {
     getFirestore() { sdkCalls.getFirestore++; return db; },
@@ -297,7 +319,8 @@ function makeHarness() {
   };
   const module = { exports: {} };
   const context = { module, exports: module.exports, require: fakeRequire, console, Date: ControlledDate,
-    Promise, Number, Math, Set, Array, String, Object, Error,
+    Promise, Number, Math, Set, Array, String, Object, Error, AbortSignal, fetch: fakeFetch,
+    process: { env: { FIREBASE_WEB_API_KEY: webApiKey } },
     __loadCaseFoldModule: () => import("unicode-case-folding") };
   // vm's dynamic-import callback needs --experimental-vm-modules. Route only this
   // package load to Node's native CommonJS dynamic-import implementation instead.
@@ -307,7 +330,11 @@ function makeHarness() {
   );
   assert.notEqual(testableSource, INDEX_SOURCE, "test harness must redirect the dynamic import");
   vm.runInNewContext(`${testableSource}${TEST_EXPORTS}`, context, { filename: "functions/index.js" });
-  return { db, auth, clock, sdkCalls, handlers: module.exports, internals: module.exports.__test };
+  return {
+    db, auth, clock, sdkCalls, fetchCalls,
+    fetchResponseBodyReads: () => fetchResponseBodyReads,
+    handlers: module.exports, internals: module.exports.__test
+  };
 }
 
 const ADMIN_UID = "admin-uid";
@@ -525,6 +552,209 @@ test("a worker failure after mutating Auth leaves a durable signal for later rec
   assert.equal(auth.users.get(TARGET_UID).customClaims.unrelatedClaim, "preserved");
 });
 
+test("user creation sends Firebase's password reset email for the provisioned account without exposing action data", async () => {
+  const { db, auth, fetchCalls, fetchResponseBodyReads, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  const createRequest = { auth: { uid: ADMIN_UID }, data: {
+    email: "new-user@example.invalid", displayName: "Test User", role: "technician",
+    staffId: "T-1", department: "Lab"
+  }, rawRequest: { ip: "203.0.113.8", headers: {} } };
+  const created = await internals.adminCreateUser(createRequest);
+  assert.equal(created.uid, "test-user-1");
+  assert.equal(created.accountCreationStatus, "created");
+  assert.equal(created.roleSynchronizationStatus, "completed");
+  assert.equal(created.passwordSetupEmailStatus, "accepted");
+  assert.equal(created.passwordSetupEmailRetryable, false);
+  assert.equal(created.passwordSetupEmailAttempts, 1);
+  assert.equal(Object.hasOwn(created, "resetLink"), false);
+  assert.equal(Object.hasOwn(created, "resetLinkGenerated"), false);
+  assert.equal(auth.resetLinkGenerations, 0);
+  assert.equal(auth.createdPasswords.length, 1);
+  assert.match(auth.createdPasswords[0], /^[A-Za-z0-9_-]{32}$/);
+  assert.equal(JSON.stringify(created).includes(auth.createdPasswords[0]), false);
+  const createdProfile = (await db.doc("users/test-user-1").get()).data();
+  assert.equal(createdProfile.passwordSetupEmailStatus, "accepted");
+  assert.equal(createdProfile.passwordSetupEmailAttempts, 1);
+  const emailOperation = (await db.doc("passwordSetupEmailOperations/test-user-1").get()).data();
+  assert.equal(emailOperation.state, "accepted");
+  assert.equal(Object.hasOwn(emailOperation, "requestIp"), false);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchResponseBodyReads(), 0);
+  assert.match(fetchCalls[0].url, /^https:\/\/identitytoolkit\.googleapis\.com\/v1\/accounts:sendOobCode\?key=/);
+  assert.equal(fetchCalls[0].options.method, "POST");
+  assert.deepEqual(JSON.parse(fetchCalls[0].options.body), {
+    requestType: "PASSWORD_RESET",
+    email: "new-user@example.invalid",
+    userIp: "203.0.113.8",
+    returnOobLink: false
+  });
+  assert.equal(JSON.stringify([...db.documents.values()]).includes("oobCode"), false);
+  assert.equal(JSON.stringify([...db.documents.values()]).includes("resetLink"), false);
+  assert.equal(JSON.stringify([...db.documents.values()]).includes(auth.createdPasswords[0]), false);
+  assert.equal(db.count("users"), 3);
+  assert.equal(auth.users.size, 2);
+  assert.equal(db.count("adminOperations"), 1);
+  assert.equal(db.count("auditLogs"), 1);
+});
+
+test("Firebase email request failures are retryable and the scheduled worker retries without duplicating accepted requests", async () => {
+  const { db, auth, clock, fetchCalls, internals } = makeHarness({
+    fetchResponses: [{ ok: false, status: 503 }, { ok: true, status: 200 }]
+  });
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  const created = await internals.adminCreateUser({
+    auth: { uid: ADMIN_UID },
+    data: {
+      email: "retry-user@example.invalid", displayName: "Retry User", role: "technician",
+      staffId: "", department: ""
+    },
+    rawRequest: { ip: "203.0.113.9", headers: {} }
+  });
+  assert.equal(created.passwordSetupEmailStatus, "pending");
+  assert.equal(created.passwordSetupEmailRetryable, true);
+  assert.equal(created.passwordSetupEmailAttempts, 1);
+  assert.equal(fetchCalls.length, 1);
+  const queued = (await db.doc(`passwordSetupEmailOperations/${created.uid}`).get()).data();
+  assert.equal(queued.state, "pending");
+  assert.equal(queued.retryable, true);
+  assert.equal(queued.requestIp, "203.0.113.9");
+
+  clock.now += 30_000;
+  await internals.drainAdminOperations();
+  const acceptedProfile = (await db.doc(`users/${created.uid}`).get()).data();
+  assert.equal(acceptedProfile.passwordSetupEmailStatus, "accepted");
+  assert.equal(acceptedProfile.passwordSetupEmailAttempts, 2);
+  assert.equal(fetchCalls.length, 2);
+
+  const retryRequest = {
+    auth: { uid: ADMIN_UID },
+    data: { uid: created.uid, operationId: created.operationId },
+    rawRequest: { ip: "203.0.113.9", headers: {} }
+  };
+  const duplicate = await internals.requestPasswordSetupEmail(retryRequest);
+  assert.equal(duplicate.passwordSetupEmailStatus, "accepted");
+  assert.equal(duplicate.alreadyRequested, true);
+  assert.equal(fetchCalls.length, 2);
+});
+
+test("missing Web API key fails closed without sending or exposing password setup data", async () => {
+  const { db, auth, fetchCalls, internals } = makeHarness({ webApiKey: "" });
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  const created = await internals.adminCreateUser({
+    auth: { uid: ADMIN_UID },
+    data: {
+      email: "missing-key@example.invalid", displayName: "Missing Key", role: "technician",
+      staffId: "", department: ""
+    },
+    rawRequest: { ip: "203.0.113.14", headers: {} }
+  });
+
+  assert.equal(created.passwordSetupEmailStatus, "failed");
+  assert.equal(created.passwordSetupEmailFailureCode, "configuration_missing");
+  assert.equal(created.passwordSetupEmailManualRetryAvailable, true);
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(Object.hasOwn(created, "resetLink"), false);
+  assert.equal(Object.hasOwn(created, "password"), false);
+  assert.equal(JSON.stringify([...db.documents.values()]).includes("oobCode"), false);
+});
+
+test("a terminal email failure can only be manually retried by an administrator for its matching operation", async () => {
+  const { db, auth, fetchCalls, internals } = makeHarness({
+    fetchResponses: [{ ok: false, status: 400 }, { ok: true, status: 200 }]
+  });
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  const created = await internals.adminCreateUser({
+    auth: { uid: ADMIN_UID },
+    data: {
+      email: "manual-retry@example.invalid", displayName: "Manual Retry", role: "technician",
+      staffId: "", department: ""
+    },
+    rawRequest: { ip: "203.0.113.11", headers: {} }
+  });
+  assert.equal(created.passwordSetupEmailStatus, "failed");
+  assert.equal(created.passwordSetupEmailManualRetryAvailable, true);
+  assert.equal(fetchCalls.length, 1);
+  db.seed("users/second-admin-uid", {
+    uid: "second-admin-uid", role: "administrator", status: "active"
+  });
+
+  await assertCallableCode(internals.requestPasswordSetupEmail({
+    auth: { uid: TARGET_UID },
+    data: { uid: created.uid, operationId: created.operationId },
+    rawRequest: { ip: "203.0.113.12", headers: {} }
+  }), "permission-denied");
+  await assertCallableCode(internals.requestPasswordSetupEmail({
+    auth: { uid: ADMIN_UID },
+    data: { uid: TARGET_UID, operationId: created.operationId },
+    rawRequest: { ip: "203.0.113.12", headers: {} }
+  }), "not-found");
+  assert.equal(fetchCalls.length, 1);
+
+  const retried = await internals.requestPasswordSetupEmail({
+    auth: { uid: "second-admin-uid" },
+    data: { uid: created.uid, operationId: created.operationId },
+    rawRequest: { ip: "203.0.113.13", headers: {} }
+  });
+  assert.equal(retried.passwordSetupEmailStatus, "accepted");
+  assert.equal(retried.passwordSetupEmailManualRetryAvailable, false);
+  assert.equal(fetchCalls.length, 2);
+  assert.equal((await db.doc(`passwordSetupEmailOperations/${created.uid}`).get()).data().manualRetryCount, 1);
+});
+
+test("user creation reports role synchronization and password email request statuses separately", async () => {
+  const { db, auth, clock, fetchCalls, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  db.seed("system/adminOperationWorker", {
+    ownerId: "active-worker", generation: 1,
+    leaseExpiresAt: new FakeTimestamp(clock.now + 60_000)
+  });
+
+  const created = await internals.adminCreateUser({
+    auth: { uid: ADMIN_UID },
+    data: {
+      email: "pending-user@example.invalid", displayName: "Pending User", role: "technician",
+      staffId: "", department: ""
+    }
+  });
+
+  assert.equal(created.accountCreationStatus, "created");
+  assert.equal(created.roleSynchronizationStatus, "pending");
+  assert.equal(created.passwordSetupEmailStatus, "pending");
+  assert.equal(created.passwordSetupEmailRetryable, true);
+  assert.equal(Object.hasOwn(created, "resetLink"), false);
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(auth.users.size, 2);
+  assert.equal((await db.doc(`adminOperations/${created.operationId}`).get()).data().state, "pending");
+});
+
+test("adminCreateUser still rejects non-administrators before creating an Auth user", async () => {
+  const { db, auth, fetchCalls, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  const request = {
+    auth: { uid: TARGET_UID },
+    data: {
+      email: "unauthorized@example.invalid", displayName: "Unauthorized",
+      role: "technician", staffId: "", department: ""
+    }
+  };
+
+  await assertCallableCode(internals.adminCreateUser(request), "permission-denied");
+  assert.equal(auth.createAttempts, 0);
+  assert.equal(db.count("users"), 2);
+  assert.equal(db.count("adminOperations"), 0);
+  await assertCallableCode(internals.requestPasswordSetupEmail({
+    auth: { uid: TARGET_UID },
+    data: { uid: TARGET_UID, operationId: OPERATION_ID },
+    rawRequest: { ip: "203.0.113.10", headers: {} }
+  }), "permission-denied");
+  assert.equal(fetchCalls.length, 0);
+});
+
 test("unchanged role/status requests and duplicate email creation do not duplicate records", async () => {
   const { db, auth, internals } = makeHarness();
   seedAdminAndTarget(db);
@@ -544,12 +774,9 @@ test("unchanged role/status requests and duplicate email creation do not duplica
     email: "new-user@example.invalid", displayName: "Test User", role: "technician",
     staffId: "T-1", department: "Lab"
   } };
-  const created = await internals.adminCreateUser(createRequest);
-  assert.equal(created.uid, "test-user-1");
-  assert.equal(db.count("users"), 3);
+  await internals.adminCreateUser(createRequest);
   assert.equal(auth.users.size, 2);
-  assert.equal(db.count("adminOperations"), 1);
-  assert.equal(db.count("auditLogs"), 1);
+  assert.equal(db.count("users"), 3);
 
   await assert.rejects(internals.adminCreateUser(createRequest), error => error.code === "already-exists");
   assert.equal(auth.users.size, 2);

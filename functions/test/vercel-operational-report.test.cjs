@@ -76,9 +76,10 @@ test("Vercel operational-report endpoint verifies revocation and serializes the 
     }, response);
 
     assert.equal(verifiedRevocation, true);
-    assert.deepEqual(callableRequest, {
-      data: null,
-      auth: { uid: "report-user", token: { uid: "report-user" } }
+    assert.equal(callableRequest.data, null);
+    assert.deepEqual(callableRequest.auth, {
+      uid: "report-user",
+      token: { uid: "report-user" }
     });
     assert.equal(response.statusCode, 200);
     assert.deepEqual(response.body, { data: report });
