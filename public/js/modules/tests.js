@@ -16,6 +16,7 @@ const managerRoles = [
 ];
 const canManage = managerRoles.includes(session.role);
 const page = mountShell(session, { pageId: "tests", title: "Test Management" });
+page.classList.add("lab-page", "lab-page--tests");
 
 page.innerHTML = `
   <section class="page-section">
@@ -24,20 +25,22 @@ page.innerHTML = `
       <p>Maintain available laboratory tests and their specifications.</p>
     </div>
     ${canManage ? `
-    <form id="create-test-form" class="form-card">
-      <h3>Create a test</h3>
-      <div class="form-grid">
-        <label>Test code<input name="testCode" maxlength="30" required></label>
-        <label>Test name<input name="name" maxlength="120" required></label>
-        <label>Category<input name="category" maxlength="80" required></label>
-        <label>Method<input name="method" maxlength="300"></label>
-        <label>Unit<input name="unit" maxlength="40"></label>
-        <label>Reference range<input name="referenceRange" maxlength="120"></label>
+    <form id="create-test-form" class="form-card lab-form lab-form--catalogue">
+      <h3 class="lab-form__title">Create a test</h3>
+      <div class="lab-form-grid">
+        <label class="lab-field">Test code<input class="input" name="testCode" maxlength="30" required></label>
+        <label class="lab-field">Test name<input class="input" name="name" maxlength="120" required></label>
+        <label class="lab-field">Category<input class="input" name="category" maxlength="80" required></label>
+        <label class="lab-field">Method<input class="input" name="method" maxlength="300"></label>
+        <label class="lab-field">Unit<input class="input" name="unit" maxlength="40"></label>
+        <label class="lab-field">Reference range<input class="input" name="referenceRange" maxlength="120"></label>
       </div>
-      <label>Description<textarea name="description" maxlength="1000"></textarea></label>
-      <button type="submit">Create test</button>
+      <label class="lab-field lab-field--wide">Description<textarea class="textarea" name="description" maxlength="1000"></textarea></label>
+      <div class="lab-form__actions">
+        <button class="btn btn--primary" type="submit">Create test</button>
+      </div>
     </form>` : ""}
-    <div id="test-catalogue" aria-live="polite">Loading test catalogue…</div>
+    <div id="test-catalogue" class="records-panel records-panel--empty" aria-live="polite">Loading test catalogue…</div>
   </section>
 
   <section class="page-section">
@@ -45,16 +48,16 @@ page.innerHTML = `
       <h2>Assign a test to a sample</h2>
       <p>Only samples that have been received can be assigned.</p>
     </div>
-    <form id="assign-test-form" class="form-card">
-      <label>Received sample<select name="sampleId" id="sample-select" required>
+    <form id="assign-test-form" class="form-card lab-form lab-form--assign">
+      <label class="lab-field">Received sample<select class="select" name="sampleId" id="sample-select" required>
         <option value="">Loading samples…</option>
       </select></label>
-      <label>Laboratory test<select name="testId" id="test-select" required>
+      <label class="lab-field">Laboratory test<select class="select" name="testId" id="test-select" required>
         <option value="">Select a test</option>
       </select></label>
-      <button type="submit">Assign test</button>
+      <button class="btn btn--primary" type="submit">Assign test</button>
     </form>
-    <div id="test-feedback" aria-live="polite"></div>
+    <div id="test-feedback" class="lab-feedback" aria-live="polite"></div>
   </section>
 `;
 
@@ -70,18 +73,20 @@ const invoke = (name, data) => httpsCallable(functions, name)(data);
 
 function showMessage(message, isError = false) {
   feedback.textContent = message;
-  feedback.className = isError ? "alert alert-error" : "alert alert-success";
+  feedback.className = isError ? "alert alert--danger lab-feedback-message" : "alert alert--success lab-feedback-message";
 }
 
 function renderCatalogue() {
   if (!tests.length) {
-    catalogueRoot.textContent = "No laboratory tests are currently available.";
+    catalogueRoot.classList.add("records-panel--empty");
+    catalogueRoot.innerHTML = '<div class="empty-state" role="status">No laboratory tests are currently available.</div>';
     return;
   }
 
+  catalogueRoot.classList.remove("records-panel--empty");
   catalogueRoot.innerHTML = `
-    <div class="table-responsive">
-      <table>
+    <div class="table-responsive table-wrap">
+      <table class="table lab-table lab-table--catalogue">
         <thead><tr>
           <th>Code</th><th>Name</th><th>Category</th><th>Method</th>
           <th>Unit</th><th>Reference range</th><th>Status</th>
@@ -96,9 +101,9 @@ function renderCatalogue() {
               <td>${esc(test.method || "—")}</td>
               <td>${esc(test.unit || "—")}</td>
               <td>${esc(test.referenceRange || "—")}</td>
-              <td>${esc(test.status || "")}</td>
+              <td><span class="badge ${test.status === "active" ? "badge--success" : "badge--warning"}">${esc(test.status || "unknown")}</span></td>
               ${canManage ? `<td>
-                <button type="button" data-toggle-test="${esc(test.id)}"
+                <button class="btn btn--outline lab-table__action" type="button" data-toggle-test="${esc(test.id)}"
                   data-next-status="${test.status === "active" ? "inactive" : "active"}">
                   ${test.status === "active" ? "Deactivate" : "Activate"}
                 </button>
@@ -125,6 +130,7 @@ function renderSamples() {
 }
 
 async function refresh() {
+  catalogueRoot.classList.add("records-panel--empty");
   catalogueRoot.textContent = "Loading test catalogue…";
   const [testSnapshot, sampleSnapshot] = await Promise.all([
     getDocs(collection(db, "labTests")),
@@ -206,6 +212,7 @@ document.getElementById("assign-test-form").addEventListener("submit", async eve
 try {
   await refresh();
 } catch (error) {
+  catalogueRoot.classList.add("records-panel--empty");
   catalogueRoot.textContent = error.message || "Unable to load test management records.";
   showMessage("Check your access and connection, then refresh the page.", true);
 }

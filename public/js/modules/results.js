@@ -19,6 +19,7 @@ const isStaff = staffRoles.includes(session.role);
 const canEnterResults = isStaff;
 const canReview = reviewerRoles.includes(session.role);
 const page = mountShell(session, { pageId: "results", title: "Results & Approvals" });
+page.classList.add("lab-page", "lab-page--results");
 
 page.innerHTML = `
   <section class="page-section">
@@ -26,20 +27,27 @@ page.innerHTML = `
       <h2>Assigned tests</h2>
       <p>View test assignments and enter results for completed laboratory work.</p>
     </div>
-    <div id="assignment-list" aria-live="polite">Loading assignments…</div>
+    <div id="assignment-list" class="records-panel records-panel--empty" aria-live="polite">Loading assignments…</div>
   </section>
   ${canEnterResults ? `
   <section class="page-section">
-    <h2>Record a test result</h2>
-    <form id="result-entry-form" class="form-card">
-      <label>Assigned test<select name="assignmentId" id="assignment-select" required>
-        <option value="">Loading assignments…</option>
-      </select></label>
-      <label>Result value<input name="value" maxlength="500" required></label>
-      <label>Unit<input name="unit" maxlength="40"></label>
-      <label>Interpretation<input name="interpretation" maxlength="100"></label>
-      <label>Notes<textarea name="notes" maxlength="1000"></textarea></label>
-      <button type="submit">Record result</button>
+    <div class="section-heading">
+      <h2>Record a test result</h2>
+      <p>Enter a result for an assigned test and submit it for review.</p>
+    </div>
+    <form id="result-entry-form" class="form-card lab-form lab-form--result">
+      <div class="lab-form-grid lab-form-grid--result">
+        <label class="lab-field lab-field--span-2">Assigned test<select class="select" name="assignmentId" id="assignment-select" required>
+          <option value="">Loading assignments…</option>
+        </select></label>
+        <label class="lab-field">Result value<input class="input" name="value" maxlength="500" required></label>
+        <label class="lab-field">Unit<input class="input" name="unit" maxlength="40"></label>
+        <label class="lab-field">Interpretation<input class="input" name="interpretation" maxlength="100"></label>
+        <label class="lab-field lab-field--wide">Notes<textarea class="textarea" name="notes" maxlength="1000"></textarea></label>
+      </div>
+      <div class="lab-form__actions">
+        <button class="btn btn--primary" type="submit">Record result</button>
+      </div>
     </form>
   </section>` : ""}
   <section class="page-section">
@@ -47,9 +55,9 @@ page.innerHTML = `
       <h2>Recorded results</h2>
       <p>Results awaiting review and completed review decisions.</p>
     </div>
-    <div id="result-list" aria-live="polite">Loading results…</div>
+    <div id="result-list" class="records-panel records-panel--empty" aria-live="polite">Loading results…</div>
   </section>
-  <div id="result-feedback" aria-live="polite"></div>
+  <div id="result-feedback" class="lab-feedback" aria-live="polite"></div>
 `;
 
 const assignmentRoot = document.getElementById("assignment-list");
@@ -64,23 +72,25 @@ const invoke = (name, data) => httpsCallable(functions, name)(data);
 
 function showMessage(message, isError = false) {
   feedback.textContent = message;
-  feedback.className = isError ? "alert alert-error" : "alert alert-success";
+  feedback.className = isError ? "alert alert--danger lab-feedback-message" : "alert alert--success lab-feedback-message";
 }
 
 function renderAssignments() {
   const available = assignments.filter(item => item.status === "assigned");
 
   if (!assignments.length) {
-    assignmentRoot.textContent = "No test assignments are available.";
+    assignmentRoot.classList.add("records-panel--empty");
+    assignmentRoot.innerHTML = '<div class="empty-state" role="status">No test assignments are available.</div>';
   } else {
+    assignmentRoot.classList.remove("records-panel--empty");
     assignmentRoot.innerHTML = `
-      <div class="table-responsive"><table>
+      <div class="table-responsive table-wrap"><table class="table lab-table lab-table--assignments">
         <thead><tr><th>Sample</th><th>Test</th><th>Status</th><th>Assigned</th></tr></thead>
         <tbody>${assignments.map(item => `
           <tr>
             <td>${esc(item.sampleRef || item.sampleId || "")}</td>
             <td>${esc(item.testCode || "")} — ${esc(item.testName || "")}</td>
-            <td>${esc(item.status || "")}</td>
+            <td>${statusBadge(item.status)}</td>
             <td>${item.assignedAt?.toDate ? esc(item.assignedAt.toDate().toLocaleString()) : "—"}</td>
           </tr>`).join("")}</tbody>
       </table></div>`;
@@ -97,12 +107,14 @@ function renderAssignments() {
 
 function renderResults() {
   if (!results.length) {
-    resultRoot.textContent = "No recorded results are available.";
+    resultRoot.classList.add("records-panel--empty");
+    resultRoot.innerHTML = '<div class="empty-state" role="status">No recorded results are available.</div>';
     return;
   }
 
+  resultRoot.classList.remove("records-panel--empty");
   resultRoot.innerHTML = `
-    <div class="table-responsive"><table>
+    <div class="table-responsive table-wrap"><table class="table lab-table lab-table--results">
       <thead><tr>
         <th>Sample</th><th>Test</th><th>Result</th><th>Unit</th>
         <th>Interpretation</th><th>Status</th><th>Review</th>
@@ -114,20 +126,34 @@ function renderResults() {
           <td>${esc(result.value || "")}</td>
           <td>${esc(result.unit || "—")}</td>
           <td>${esc(result.interpretation || "—")}</td>
-          <td>${esc(result.status || "")}</td>
+          <td>${statusBadge(result.status)}</td>
           <td>${canReview && result.status === "pending_review" ? `
-            <form data-review-result="${esc(result.id)}" data-version="${Number(result.version) || 0}">
-              <input name="reviewNote" maxlength="1000" placeholder="Review note">
-              <button type="submit" name="decision" value="approved">Approve</button>
-              <button type="submit" name="decision" value="rejected">Reject</button>
+            <form class="result-review-form" data-review-result="${esc(result.id)}" data-version="${Number(result.version) || 0}">
+              <input class="input" name="reviewNote" maxlength="1000" aria-label="Review note" placeholder="Review note">
+              <button class="btn btn--primary lab-table__action" type="submit" name="decision" value="approved">Approve</button>
+              <button class="btn btn--outline lab-table__action" type="submit" name="decision" value="rejected">Reject</button>
             </form>` : esc(result.reviewNote || "—")}</td>
         </tr>`).join("")}</tbody>
     </table></div>`;
 }
 
+function statusBadge(status) {
+    const tones = {
+      assigned: "info",
+      pending_review: "warning",
+      approved: "success",
+      rejected: "danger"
+    };
+    const label = String(status || "unknown").replace(/_/g, " ");
+    const tone = Object.prototype.hasOwnProperty.call(tones, status) ? tones[status] : "";
+    return `<span class="badge${tone ? ` badge--${tone}` : ""}">${esc(label)}</span>`;
+}
+
 async function refresh() {
-  assignmentRoot.textContent = "Loading assignments…";
-  resultRoot.textContent = "Loading results…";
+    assignmentRoot.classList.add("records-panel--empty");
+    assignmentRoot.innerHTML = '<div class="empty-state" role="status">Loading assignments…</div>';
+    resultRoot.classList.add("records-panel--empty");
+    resultRoot.innerHTML = '<div class="empty-state" role="status">Loading results…</div>';
 
   const assignmentQuery = isStaff
     ? collection(db, "sampleTests")
@@ -213,6 +239,8 @@ resultRoot.addEventListener("submit", async event => {
 try {
   await refresh();
 } catch (error) {
+  assignmentRoot.classList.add("records-panel--empty");
+  resultRoot.classList.add("records-panel--empty");
   assignmentRoot.textContent = "Unable to load assignments.";
   resultRoot.textContent = "Unable to load results.";
   showMessage(error.message || "Check your access and connection, then refresh.", true);

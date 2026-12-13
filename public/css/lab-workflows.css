@@ -1,0 +1,246 @@
+.lab-page {
+  width: 100%;
+  max-width: var(--content-max);
+  min-width: 0;
+}
+
+.lab-page .page-section {
+  display: grid;
+  gap: var(--s4);
+  min-width: 0;
+  margin-bottom: var(--s8);
+}
+
+.lab-page .section-heading {
+  display: grid;
+  gap: var(--s1);
+}
+
+.lab-page .section-heading h2 {
+  color: var(--text);
+}
+
+.lab-page .section-heading p {
+  max-width: 72ch;
+  color: var(--text-muted);
+}
+
+.lab-page .form-card {
+  display: grid;
+  gap: var(--s4);
+  min-width: 0;
+  padding: var(--s6);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: 0 2px 8px rgba(20, 43, 74, .04);
+}
+
+.lab-page .lab-form__title {
+  margin: 0;
+}
+
+.lab-page .lab-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s4) var(--s6);
+  min-width: 0;
+}
+
+.lab-page .lab-field {
+  display: grid;
+  align-content: start;
+  gap: var(--s2);
+  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lab-page .lab-field--wide {
+  grid-column: 1 / -1;
+}
+
+.lab-page .lab-field--span-2 {
+  grid-column: span 2;
+}
+
+.lab-page .input,
+.lab-page .select,
+.lab-page .textarea {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.lab-page .textarea {
+  height: auto;
+  min-height: 112px;
+  padding: var(--s3);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.lab-page .input:focus,
+.lab-page .select:focus,
+.lab-page .textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.lab-page .lab-form__actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.lab-page .lab-form--assign {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.lab-page .lab-form--assign .btn {
+  min-width: 140px;
+}
+
+.lab-page .table-responsive {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.lab-page .table-wrap {
+  border-color: var(--border);
+}
+
+.lab-page .lab-table {
+  margin: 0;
+  color: var(--text);
+}
+
+.lab-page .lab-table th,
+.lab-page .lab-table td {
+  vertical-align: middle;
+}
+
+.lab-page .lab-table td {
+  overflow-wrap: anywhere;
+}
+
+.lab-page .lab-table--catalogue {
+  min-width: 980px;
+}
+
+.lab-page .lab-table--assignments {
+  min-width: 680px;
+}
+
+.lab-page .lab-table--results {
+  min-width: 980px;
+}
+
+.lab-page .lab-table__action {
+  height: 34px;
+  padding-inline: var(--s3);
+  font-size: 12px;
+}
+
+.lab-page .result-review-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  min-width: 220px;
+}
+
+.lab-page .result-review-form .input {
+  flex: 1 1 140px;
+}
+
+.lab-page .records-panel {
+  min-width: 0;
+}
+
+.lab-page .records-panel--empty {
+  display: grid;
+  min-height: 96px;
+  place-items: center;
+  padding: var(--s6);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface-low);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.lab-page .empty-state {
+  max-width: 56ch;
+}
+
+.lab-page .lab-feedback:empty {
+  display: none;
+}
+
+.lab-page .lab-feedback-message {
+  margin-top: var(--s4);
+}
+
+@media (max-width: 900px) {
+  .lab-page .lab-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lab-page .lab-form--assign {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lab-page .lab-form--assign .btn {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
+}
+
+@media (max-width: 639px) {
+  .lab-page .page-section {
+    margin-bottom: var(--s6);
+  }
+
+  .lab-page .form-card {
+    padding: var(--s4);
+  }
+
+  .lab-page .lab-form-grid,
+  .lab-page .lab-form--assign {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lab-page .lab-field--span-2,
+  .lab-page .lab-field--wide {
+    grid-column: auto;
+  }
+
+  .lab-page .lab-form--assign .btn {
+    width: 100%;
+    grid-column: auto;
+  }
+
+  .lab-page .lab-form__actions .btn {
+    width: 100%;
+  }
+
+  .lab-page .records-panel--empty {
+    padding: var(--s4);
+  }
+}
