@@ -255,7 +255,10 @@ test("Vercel callable keeps internal failures generic and logs safe backend diag
   const priorBackend = require.cache[backendPath];
   const priorEndpoint = require.cache[endpointPath];
   const secretText = "FIREBASE_PRIVATE_KEY=never-log-this administrator@example.test";
-  const backendError = Object.assign(new Error(secretText), { code: 9 });
+  const backendError = Object.assign(new Error(secretText), {
+    code: 9,
+    adminOperationStage: "report_invoice_totals"
+  });
   const diagnostics = [];
 
   require.cache[backendPath] = {
@@ -305,12 +308,67 @@ test("Vercel callable keeps internal failures generic and logs safe backend diag
       "[FUW-CLMIS API] Callable failed",
       {
         operation: "getOperationalReport",
-        stage: "request_handler",
+        stage: "report_invoice_totals",
         errorCode: "9",
         errorCategory: "failed-precondition",
-        diagnosticMessage: "Firestore rejected a query or operation precondition; verify indexes and query requirements."
+        diagnosticMessage: "Firestore rejected a query or operation precondition."
       }
     ]);
+    assert.equal(JSON.stringify(diagnostics).includes(secretText), false);
+
+    backendError.code = "internal";
+    backendError.firebaseErrorCode = "firestore/failed-precondition";
+    const secondResponse = {
+      headers: {},
+      setHeader(name, value) { this.headers[name] = value; },
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; }
+    };
+    await endpoint({
+      method: "POST",
+      query: { operation: "getOperationalReport" },
+      headers: { authorization: "Bearer test-id-token" },
+      body: { data: {} }
+    }, secondResponse);
+
+    assert.equal(secondResponse.statusCode, 500);
+    assert.deepEqual(diagnostics[1][1], {
+      operation: "getOperationalReport",
+      stage: "report_invoice_totals",
+      errorCode: "internal",
+      firebaseErrorCode: "firestore/failed-precondition",
+      errorCategory: "failed-precondition",
+      diagnosticMessage: "Firestore rejected a query or operation precondition."
+    });
+    assert.equal(JSON.stringify(diagnostics).includes(secretText), false);
+
+    backendError.code = "failed-precondition";
+    const thirdResponse = {
+      headers: {},
+      setHeader(name, value) { this.headers[name] = value; },
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; }
+    };
+    await endpoint({
+      method: "POST",
+      query: { operation: "getOperationalReport" },
+      headers: { authorization: "Bearer test-id-token" },
+      body: { data: {} }
+    }, thirdResponse);
+
+    assert.equal(thirdResponse.statusCode, 500);
+    assert.deepEqual(thirdResponse.body, {
+      error: { status: "internal", message: "The server could not complete the request." }
+    });
+    assert.deepEqual(diagnostics[2][1], {
+      operation: "getOperationalReport",
+      stage: "report_invoice_totals",
+      errorCode: "failed-precondition",
+      firebaseErrorCode: "firestore/failed-precondition",
+      errorCategory: "failed-precondition",
+      diagnosticMessage: "Firestore rejected a query or operation precondition."
+    });
+    assert.equal(JSON.stringify(thirdResponse.body).includes(secretText), false);
     assert.equal(JSON.stringify(diagnostics).includes(secretText), false);
   } finally {
     console.error = originalConsoleError;

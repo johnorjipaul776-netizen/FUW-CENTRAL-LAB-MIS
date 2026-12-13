@@ -32,9 +32,34 @@ function normalizeFirebasePrivateKey(value) {
   return privateKey;
 }
 
+function configureVercelApplicationCredentials(projectId, clientEmail, privateKey) {
+  if (process.env.GOOGLE_APPLICATION_CREDENTIALS) return;
+
+  // ADC avoids passing the deprecated credentials option into GoogleAuth and Firestore.
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "fuw-clmis-auth-"));
+  const credentialPath = path.join(directory, "service-account.json");
+  try {
+    fs.writeFileSync(credentialPath, JSON.stringify({
+      type: "service_account",
+      project_id: projectId,
+      client_email: clientEmail,
+      private_key: privateKey
+    }), { encoding: "utf8", flag: "wx", mode: 0o600 });
+  } catch (error) {
+    fs.rmSync(directory, { recursive: true, force: true });
+    throw new Error("Vercel Google credentials could not be initialized securely.", { cause: error });
+  }
+
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = credentialPath;
+  process.on("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
+}
+
 const isVercelRuntime = typeof process !== "undefined" && Boolean(process.env && process.env.VERCEL);
 if (isVercelRuntime) {
-  const { cert, getApps } = require("firebase-admin/app");
+  const { applicationDefault, getApps } = require("firebase-admin/app");
   const projectId = process.env.FIREBASE_PROJECT_ID;
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
   const privateKey = process.env.FIREBASE_PRIVATE_KEY;
@@ -43,17 +68,8 @@ if (isVercelRuntime) {
   }
   if (!getApps().length) {
     const normalizedPrivateKey = normalizeFirebasePrivateKey(privateKey);
-    let credential;
-    try {
-      credential = cert({
-        projectId,
-        clientEmail,
-        privateKey: normalizedPrivateKey
-      });
-    } catch {
-      throw new Error("Vercel Firebase Admin credentials are invalid; check the PEM formatting and service-account values.");
-    }
-    initializeApp({ credential });
+    configureVercelApplicationCredentials(projectId, clientEmail, normalizedPrivateKey);
+    initializeApp({ credential: applicationDefault(), projectId });
   }
 } else {
   initializeApp();
@@ -2177,6 +2193,86 @@ exports.setEquipmentQualification = onCall(async req => {
   return response;
 });
 
+exports.getEquipmentAssuranceHistory = onCall(async req => {
+  const data = requestData(req);
+  rejectFields(data, new Set(["equipmentId"]));
+  const equipmentId = validateEquipmentObjectId(data.equipmentId, "Equipment ID");
+  const uid = req.auth && req.auth.uid;
+  if (typeof uid !== "string" || !uid) throw new HttpsError("unauthenticated", "Sign in first.");
+
+  const profileSnap = await db.doc(`users/${uid}`).get();
+  if (!profileSnap.exists) throw new HttpsError("permission-denied", "Active equipment access is required.");
+  const actor = requireEquipmentActorProfile(uid, profileSnap.data(), ROLES,
+    "Active equipment access is required.");
+  const equipmentSnap = await db.doc(`equipment/${equipmentId}`).get();
+  if (!equipmentSnap.exists) throw new HttpsError("not-found", "Equipment not found.");
+
+  const isManager = EQUIPMENT_ASSURANCE_MANAGERS.includes(actor.role);
+  const isTechnical = EQUIPMENT_TECHNICAL_ROLES.includes(actor.role);
+  const qualificationSnap = await db.doc(`equipmentQualifications/${uid}`).get();
+  const ownQualification = qualificationSnap.exists ? qualificationSnap.data() : {};
+  const canView = {
+    commissioning: isManager || isTechnical,
+    calibration: isManager || (isTechnical
+      && (ownQualification.calibratorStatus === "active" || ownQualification.reviewerStatus === "active")),
+    maintenance: EQUIPMENT_MAINTENANCE_ROLES.includes(actor.role),
+    faults: EQUIPMENT_MAINTENANCE_ROLES.includes(actor.role),
+    inspections: EQUIPMENT_SAFETY_ROLES.includes(actor.role),
+    holds: EQUIPMENT_SAFETY_ROLES.includes(actor.role)
+  };
+  const collections = {
+    commissioning: "equipmentCommissioningRecords",
+    calibration: "equipmentCalibrationRecords",
+    maintenance: "equipmentMaintenanceRecords",
+    faults: "equipmentServiceRecords",
+    inspections: "equipmentSafetyInspections",
+    holds: "equipmentSafetyHolds"
+  };
+  const entries = await Promise.all(Object.entries(collections)
+    .filter(([category]) => canView[category])
+    .map(async ([category, collectionName]) => {
+      const snapshot = await db.collection(collectionName).where("equipmentId", "==", equipmentId).get();
+      return [category, snapshot.docs.map(item => ({ ...item.data(), id: item.id }))];
+    }));
+  const qualificationRecords = isManager
+    ? (await db.collection("equipmentQualifications").get()).docs
+      .map(item => ({ ...item.data(), id: item.id }))
+    : [];
+  return {
+    records: Object.fromEntries(entries),
+    ownQualification,
+    qualificationRecords
+  };
+});
+
+exports.getDashboardSummary = onCall(async req => {
+  const data = requestData(req);
+  rejectFields(data, new Set());
+  const uid = req.auth && req.auth.uid;
+  if (typeof uid !== "string" || !uid) throw new HttpsError("unauthenticated", "Sign in first.");
+  const profileSnap = await db.doc(`users/${uid}`).get();
+  if (!profileSnap.exists) throw new HttpsError("permission-denied", "Active dashboard access is required.");
+  requireEquipmentActorProfile(uid, profileSnap.data(), ROLES, "Active dashboard access is required.");
+
+  const equipmentSnap = await db.collection("equipment").get();
+  let operational = 0;
+  let attention = 0;
+  for (const item of equipmentSnap.docs) {
+    const equipment = item.data();
+    const operationalNow = equipment.lifecycleStatus === "active" && equipment.operationalStatus === "operational";
+    if (operationalNow) operational++;
+    if (!operationalNow
+      || (equipment.calibrationRequired === true && equipment.calibrationStatus !== "current")) attention++;
+  }
+  return {
+    equipment: {
+      total: equipmentSnap.docs.length,
+      operational,
+      attention
+    }
+  };
+});
+
 exports.setEquipmentCalibrationRequirement = onCall(async req => {
   const data = requestData(req);
   rejectFields(data, new Set(["equipmentId", "required", "expectedVersion"]));
@@ -2743,9 +2839,31 @@ async function activeOperationLeaseExpiry() {
 
 function stagedOperationError(error, stage) {
   if (typeof error?.adminOperationStage === "string") return error;
-  const staged = new Error("Firebase Authentication synchronization failed.");
-  if (typeof error?.code === "string" || (typeof error?.code === "number" && Number.isInteger(error.code))) {
-    staged.code = error.code;
+  const staged = new Error("Firebase Authentication synchronization failed.",
+    error && (typeof error === "object" || typeof error === "function") ? { cause: error } : undefined);
+  const directCode = normalizeDiagnosticErrorCode(error?.code);
+  let causeCode;
+  let cause = error?.cause;
+  const seen = new Set();
+  while (cause && (typeof cause === "object" || typeof cause === "function")
+    && !seen.has(cause) && causeCode === undefined) {
+    seen.add(cause);
+    if (normalizeDiagnosticErrorCode(cause.code)) causeCode = cause.code;
+    else if (normalizeDiagnosticErrorCode(cause.status)) causeCode = cause.status;
+    cause = cause.cause;
+  }
+  const useCauseCode = causeCode !== undefined
+    && (!directCode || ["unknown", "internal"].includes(directCode));
+  const code = useCauseCode ? causeCode : error?.code;
+  if (typeof code === "string" || (typeof code === "number" && Number.isInteger(code))) {
+    staged.code = code;
+  }
+  if (typeof error?.firebaseErrorCode === "string"
+    || (typeof error?.firebaseErrorCode === "number" && Number.isInteger(error.firebaseErrorCode))) {
+    staged.firebaseErrorCode = error.firebaseErrorCode;
+  } else {
+    const firebaseErrorCode = diagnosticErrorDetails(error).firebaseErrorCode;
+    if (firebaseErrorCode) staged.firebaseErrorCode = firebaseErrorCode;
   }
   staged.adminOperationStage = stage;
   return staged;
@@ -2756,24 +2874,85 @@ async function runAdminOperationStage(stage, action) {
   catch (error) { throw stagedOperationError(error, stage); }
 }
 
+const GRPC_ERROR_CODES = Object.freeze({
+  ABORTED: "aborted",
+  CANCELLED: "cancelled",
+  DATA_LOSS: "data-loss",
+  DEADLINE_EXCEEDED: "deadline-exceeded",
+  FAILED_PRECONDITION: "failed-precondition",
+  INTERNAL: "internal",
+  INVALID_ARGUMENT: "invalid-argument",
+  NOT_FOUND: "not-found",
+  OUT_OF_RANGE: "out-of-range",
+  PERMISSION_DENIED: "permission-denied",
+  RESOURCE_EXHAUSTED: "resource-exhausted",
+  UNAUTHENTICATED: "unauthenticated",
+  UNAVAILABLE: "unavailable",
+  UNIMPLEMENTED: "unimplemented",
+  UNKNOWN: "unknown"
+});
+
+function normalizeDiagnosticErrorCode(value) {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 16) {
+    return String(value);
+  }
+  if (typeof value !== "string") return null;
+  const code = value.trim();
+  if (!code || code.length > 80) return null;
+  const grpcCode = GRPC_ERROR_CODES[code.toUpperCase()];
+  if (grpcCode) return grpcCode;
+  if (/^(0|[1-9]|1[0-6])$/.test(code)) return code;
+  return /^(auth|app|firestore|functions)\/[a-z0-9-]{1,60}$/i.test(code)
+    || [
+      "aborted", "already-exists", "cancelled", "data-loss", "deadline-exceeded",
+      "failed-precondition", "internal", "invalid-argument", "not-found",
+      "out-of-range", "permission-denied", "resource-exhausted", "unauthenticated",
+      "unavailable", "unimplemented", "unknown", "worker_lease_lost",
+      "request_outcome_unknown", "configuration_missing", "request_context_missing",
+      "account_unavailable", "account_mismatch", "temporary_service_failure",
+      "email_action_not_enabled", "request_rejected", "attempt_limit_reached",
+      "request_failed", "invalid-operation-record", "invalid-reconciliation-record"
+    ].includes(code.toLowerCase())
+    ? code.toLowerCase() : null;
+}
+
+function diagnosticErrorDetails(error) {
+  const chain = [];
+  const seen = new Set();
+  let current = error;
+  while (current && (typeof current === "object" || typeof current === "function")
+    && !seen.has(current) && chain.length < 8) {
+    seen.add(current);
+    chain.push(current);
+    current = current.cause;
+  }
+  const firebaseErrorCode = chain
+    .map(item => normalizeDiagnosticErrorCode(item.firebaseErrorCode))
+    .find(Boolean);
+  const codeCandidates = chain.flatMap(item => [
+    normalizeDiagnosticErrorCode(item.code),
+    normalizeDiagnosticErrorCode(item.status)
+  ]).filter(Boolean);
+  const errorCode = firebaseErrorCode
+    || codeCandidates.find(code => !["unknown", "internal"].includes(code))
+    || codeCandidates[0]
+    || "unknown";
+  const directErrorCode = normalizeDiagnosticErrorCode(error?.code)
+    || normalizeDiagnosticErrorCode(error?.status);
+  const causeErrorCode = chain.slice(1).flatMap(item => [
+    normalizeDiagnosticErrorCode(item.code),
+    normalizeDiagnosticErrorCode(item.status)
+  ]).find(Boolean);
+  return {
+    errorCode,
+    originalErrorCode: directErrorCode,
+    firebaseErrorCode,
+    causeErrorCode
+  };
+}
+
 function diagnosticErrorCode(error) {
-  const code = error?.code;
-  if (typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 16) return String(code);
-  if (typeof code === "string"
-    && (/^(auth|app|firestore|functions)\/[a-z0-9-]{1,60}$/i.test(code)
-      || /^(0|[1-9]|1[0-6])$/.test(code)
-      || [
-        "aborted", "already-exists", "cancelled", "data-loss", "deadline-exceeded",
-        "failed-precondition", "internal", "invalid-argument", "not-found",
-        "out-of-range", "permission-denied", "resource-exhausted", "unauthenticated",
-        "unavailable", "unimplemented", "unknown", "worker_lease_lost",
-        "auth/state-mismatch", "request_outcome_unknown", "configuration_missing",
-        "request_context_missing", "account_unavailable", "account_mismatch",
-        "temporary_service_failure", "email_action_not_enabled", "request_rejected",
-        "attempt_limit_reached", "request_failed", "invalid-operation-record",
-        "invalid-reconciliation-record"
-      ].includes(code))) return code;
-  return "unknown";
+  return diagnosticErrorDetails(error).errorCode;
 }
 
 function diagnosticOperationStage(error) {
@@ -2785,6 +2964,7 @@ function diagnosticOperationStage(error) {
 function logAdminOperationFailure(operationId, stage, error, attempt, jobType) {
   const safeStage = typeof stage === "string" && /^[a-z][a-z0-9_]{0,59}$/.test(stage)
     ? stage : "unknown";
+  const codes = diagnosticErrorDetails(error);
   console.error("[FUW-CLMIS] Admin operation failed", {
     event: "admin_operation_stage_failed",
     operationId: typeof operationId === "string" && OPERATION_ID_RE.test(operationId)
@@ -2792,7 +2972,14 @@ function logAdminOperationFailure(operationId, stage, error, attempt, jobType) {
     jobType: ["operation", "reconciliation", "password_setup_email"].includes(jobType)
       ? jobType : safeStage.startsWith("reconciliation_") ? "reconciliation" : "operation",
     stage: safeStage,
-    errorCode: diagnosticErrorCode(error),
+    errorCode: codes.errorCode,
+    ...(codes.originalErrorCode && codes.originalErrorCode !== "unknown"
+      && codes.originalErrorCode !== codes.errorCode
+      ? { originalErrorCode: codes.originalErrorCode } : {}),
+    ...(codes.firebaseErrorCode ? { firebaseErrorCode: codes.firebaseErrorCode } : {}),
+    ...(codes.causeErrorCode && codes.causeErrorCode !== codes.errorCode
+      && codes.causeErrorCode !== codes.originalErrorCode
+      ? { causeErrorCode: codes.causeErrorCode } : {}),
     ...(Number.isSafeInteger(attempt) ? { attempt } : {})
   });
 }
@@ -2873,65 +3060,78 @@ async function signalLateAuthWrite(operation, ownerId, generation) {
 async function prepareAuthMutation(operation, ownerId, generation, expectedProfileSequence, expectedState) {
   const profileRef = db.doc(`users/${operation.targetUid}`);
   const signalRef = reconciliationCollection().doc(operation.targetUid);
-  return db.runTransaction(async tx => {
-    const [lockSnap, profileSnap, signalSnap] = await Promise.all([
-      tx.get(workerLockRef), tx.get(profileRef), tx.get(signalRef)
-    ]);
-    if (!lockSnap.exists || lockSnap.data().ownerId !== ownerId
-      || lockSnap.data().generation !== generation
-      || lockSnap.data().leaseExpiresAt.toMillis() <= Date.now()) {
-      throw new Error("operation lease was lost before Authentication mutation");
-    }
-    if (!profileSnap.exists) throw stagedOperationError(new Error("target profile is missing"), "firestore_profile_read");
-    const profile = profileState(profileSnap.data());
-    const profileSeq = profileSequence(profileSnap.data());
-    if (profileSeq !== expectedProfileSequence
-      || profile.role !== expectedState.role || profile.status !== expectedState.status) return null;
+  let markerWriteQueued = false;
+  try {
+    return await db.runTransaction(async tx => {
+      const [lockSnap, profileSnap, signalSnap] = await Promise.all([
+        runAdminOperationStage("firestore_auth_marker_lease_read", () => tx.get(workerLockRef)),
+        runAdminOperationStage("firestore_auth_marker_profile_read", () => tx.get(profileRef)),
+        runAdminOperationStage("firestore_auth_marker_signal_read", () => tx.get(signalRef))
+      ]);
+      if (!lockSnap.exists || lockSnap.data().ownerId !== ownerId
+        || lockSnap.data().generation !== generation
+        || lockSnap.data().leaseExpiresAt.toMillis() <= Date.now()) {
+        const error = new Error("operation lease was lost before Authentication mutation");
+        error.code = "worker_lease_lost";
+        throw error;
+      }
+      if (!profileSnap.exists) throw stagedOperationError(new Error("target profile is missing"), "firestore_profile_read");
+      const profile = profileState(profileSnap.data());
+      const profileSeq = profileSequence(profileSnap.data());
+      if (profileSeq !== expectedProfileSequence
+        || profile.role !== expectedState.role || profile.status !== expectedState.status) return null;
 
-    const current = signalSnap.exists ? signalSnap.data() : {};
-    const version = current.version === undefined ? 0 : current.version;
-    const attempts = current.attempts === undefined ? 0 : current.attempts;
-    const manualRetryCount = current.manualRetryCount === undefined ? 0 : current.manualRetryCount;
-    if (!Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER
-      || !Number.isSafeInteger(attempts) || attempts < 0 || attempts > MAX_OPERATION_ATTEMPTS
-      || !Number.isSafeInteger(manualRetryCount) || manualRetryCount < 0 || manualRetryCount > 3
-      || (signalSnap.exists && (current.targetUid !== operation.targetUid
-        || !OPERATION_ID_RE.test(current.operationId || "")
-        || typeof current.includeDisabled !== "boolean"
-        || !["pending", "synchronized", "needs_attention"].includes(current.state)))) {
-      throw new Error("reconciliation signal is malformed");
-    }
-    const newProfileVersion = current.requestedProfileSequence !== profileSeq;
-    const includeDisabled = current.state === "synchronized"
-      ? operation.type === "status"
-      : current.includeDisabled === true || operation.type === "status";
-    const latestOperationId = typeof profileSnap.data().lastAdminOperationId === "string"
-      && OPERATION_ID_RE.test(profileSnap.data().lastAdminOperationId)
-      ? profileSnap.data().lastAdminOperationId : operation.operationId;
-    const nextVersion = version + 1;
-    tx.set(signalRef, {
-      targetUid: operation.targetUid,
-      operationId: latestOperationId,
-      version: nextVersion,
-      requestedProfileSequence: profileSeq,
-      includeDisabled,
-      state: "pending",
-      attempts: newProfileVersion ? 0 : attempts,
-      manualRetryCount,
-      ...(current.lastRecoveryAttemptCount !== undefined
-        ? { lastRecoveryAttemptCount: current.lastRecoveryAttemptCount } : {}),
-      ...(current.lastRecoveryError !== undefined
-        ? { lastRecoveryError: current.lastRecoveryError } : {}),
-      signalRequestedByGeneration: generation,
-      signalRequestedByWorker: ownerId,
-      requestedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-      nextAttemptAt: FieldValue.delete(),
-      lastError: FieldValue.delete(),
-      lastErrorCode: FieldValue.delete()
+      const current = signalSnap.exists ? signalSnap.data() : {};
+      const version = current.version === undefined ? 0 : current.version;
+      const attempts = current.attempts === undefined ? 0 : current.attempts;
+      const manualRetryCount = current.manualRetryCount === undefined ? 0 : current.manualRetryCount;
+      if (!Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER
+        || !Number.isSafeInteger(attempts) || attempts < 0 || attempts > MAX_OPERATION_ATTEMPTS
+        || !Number.isSafeInteger(manualRetryCount) || manualRetryCount < 0 || manualRetryCount > 3
+        || (signalSnap.exists && (current.targetUid !== operation.targetUid
+          || !OPERATION_ID_RE.test(current.operationId || "")
+          || typeof current.includeDisabled !== "boolean"
+          || !["pending", "synchronized", "needs_attention"].includes(current.state)))) {
+        const error = new Error("reconciliation signal is malformed");
+        error.code = "invalid-reconciliation-record";
+        throw error;
+      }
+      const newProfileVersion = current.requestedProfileSequence !== profileSeq;
+      const includeDisabled = current.state === "synchronized"
+        ? operation.type === "status"
+        : current.includeDisabled === true || operation.type === "status";
+      const latestOperationId = typeof profileSnap.data().lastAdminOperationId === "string"
+        && OPERATION_ID_RE.test(profileSnap.data().lastAdminOperationId)
+        ? profileSnap.data().lastAdminOperationId : operation.operationId;
+      const nextVersion = version + 1;
+      // This replacing set clears omitted retry/error fields without delete transforms.
+      await runAdminOperationStage("firestore_auth_marker_write", () => {
+        tx.set(signalRef, {
+          targetUid: operation.targetUid,
+          operationId: latestOperationId,
+          version: nextVersion,
+          requestedProfileSequence: profileSeq,
+          includeDisabled,
+          state: "pending",
+          attempts: newProfileVersion ? 0 : attempts,
+          manualRetryCount,
+          ...(current.lastRecoveryAttemptCount !== undefined
+            ? { lastRecoveryAttemptCount: current.lastRecoveryAttemptCount } : {}),
+          ...(current.lastRecoveryError !== undefined
+            ? { lastRecoveryError: current.lastRecoveryError } : {}),
+          signalRequestedByGeneration: generation,
+          signalRequestedByWorker: ownerId,
+          requestedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp()
+        });
+        markerWriteQueued = true;
+      });
+      return nextVersion;
     });
-    return nextVersion;
-  });
+  } catch (error) {
+    throw stagedOperationError(error,
+      markerWriteQueued ? "firestore_auth_marker_commit" : "firestore_auth_marker_transaction");
+  }
 }
 
 async function completeReconciliationSignal(targetUid, ownerId, generation, version, profileSeq, sessionRevocationPending) {
@@ -3831,7 +4031,7 @@ const OPERATION_FAILURE_MESSAGES = Object.freeze({
 });
 
 function operationFailureCode(error) {
-  const code = typeof error?.code === "string" ? error.code : "";
+  const code = diagnosticErrorCode(error);
   if (Object.hasOwn(OPERATION_FAILURE_MESSAGES, code)) return code;
   if (/operation lease was lost/i.test(String(error?.message || ""))) return "worker_lease_lost";
   return "synchronization_failed";
@@ -5198,22 +5398,59 @@ exports.manageAppointment = onCall(async req => {
   throw new HttpsError("invalid-argument", "Unknown appointment action.");
 });
 
+async function runOperationalReportStage(stage, action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error && (typeof error === "object" || typeof error === "function")) {
+      if (typeof error.adminOperationStage !== "string") {
+        try {
+          Object.defineProperty(error, "adminOperationStage", {
+            value: stage,
+            configurable: true,
+            writable: true
+          });
+        } catch {
+          const staged = new Error("Operational report operation failed.");
+          for (const key of ["code", "firebaseErrorCode"]) {
+            if (typeof error[key] === "string" || (typeof error[key] === "number" && Number.isInteger(error[key]))) {
+              staged[key] = error[key];
+            }
+          }
+          staged.adminOperationStage = stage;
+          throw staged;
+        }
+      }
+      throw error;
+    }
+
+    const staged = new Error("Operational report operation failed.");
+    staged.adminOperationStage = stage;
+    throw staged;
+  }
+}
+
 exports.getOperationalReport = onCall(async req => {
   const uid = batch3Uid(req);
-  const report = {};
-
-  await db.runTransaction(async tx => {
-    const actor = await batch3Actor(
-      tx, req, BATCH3_REPORT_ROLES,
-      "You are not authorized to view operational reports."
-    );
-    report.generatedAt = new Date().toISOString();
-    report.generatedByRole = actor.role;
-  });
-
-  const role = report.generatedByRole;
-  const count = async collectionName => {
-    const result = await db.collection(collectionName).count().get();
+  const profileSnap = await runOperationalReportStage("report_authorization_profile_read",
+    () => db.doc(`users/${uid}`).get());
+  if (!profileSnap.exists) {
+    throw new HttpsError("permission-denied", "You are not authorized to view operational reports.");
+  }
+  const actor = requireEquipmentActorProfile(
+    uid,
+    profileSnap.data(),
+    BATCH3_REPORT_ROLES,
+    "You are not authorized to view operational reports."
+  );
+  const report = {
+    generatedAt: new Date().toISOString(),
+    generatedByRole: actor.role
+  };
+  const role = actor.role;
+  const count = async (collectionName, stage) => {
+    const result = await runOperationalReportStage(stage,
+      () => db.collection(collectionName).count().get());
     return result.data().count;
   };
 
@@ -5221,34 +5458,34 @@ exports.getOperationalReport = onCall(async req => {
 
   if (["administrator", "director", "coordinator"].includes(role)) {
     tasks.push(
-      count("equipment").then(value => { report.equipmentRecords = value; }),
-      count("samples").then(value => { report.samples = value; }),
-      count("sampleTests").then(value => { report.assignedTests = value; }),
-      count("testResults").then(value => { report.testResults = value; }),
-      count("appointments").then(value => { report.appointments = value; }),
-      count("safetyIncidents").then(value => { report.safetyIncidents = value; })
+      count("equipment", "report_count_equipment").then(value => { report.equipmentRecords = value; }),
+      count("samples", "report_count_samples").then(value => { report.samples = value; }),
+      count("sampleTests", "report_count_sample_tests").then(value => { report.assignedTests = value; }),
+      count("testResults", "report_count_test_results").then(value => { report.testResults = value; }),
+      count("appointments", "report_count_appointments").then(value => { report.appointments = value; }),
+      count("safetyIncidents", "report_count_safety_incidents").then(value => { report.safetyIncidents = value; })
     );
   }
 
   if (["administrator", "director", "coordinator", "store_officer"].includes(role)) {
     tasks.push(
-      count("reagents").then(value => { report.reagentTypes = value; }),
-      count("reagentStockBatches").then(value => { report.stockBatches = value; })
+      count("reagents", "report_count_reagents").then(value => { report.reagentTypes = value; }),
+      count("reagentStockBatches", "report_count_reagent_stock_batches").then(value => { report.stockBatches = value; })
     );
   }
 
   if (["administrator", "director", "coordinator", "finance_officer"].includes(role)) {
     tasks.push(
-      count("invoices").then(value => { report.invoices = value; }),
-      count("payments").then(value => { report.paymentRecords = value; }),
-      db.collection("invoices")
+      count("invoices", "report_count_invoices").then(value => { report.invoices = value; }),
+      count("payments", "report_count_payments").then(value => { report.paymentRecords = value; }),
+      runOperationalReportStage("report_invoice_totals", () => db.collection("invoices")
         .where("status", "!=", "void")
         .aggregate({
           totalInvoicedKobo: AggregateField.sum("totalKobo"),
           totalPaidKobo: AggregateField.sum("paidKobo"),
           totalOutstandingKobo: AggregateField.sum("balanceKobo")
         })
-        .get()
+        .get())
         .then(snapshot => {
           const totals = snapshot.data();
           report.totalInvoicedKobo = totals.totalInvoicedKobo || 0;
@@ -5260,7 +5497,7 @@ exports.getOperationalReport = onCall(async req => {
 
   if (role === "safety_officer") {
     tasks.push(
-      count("safetyIncidents").then(value => { report.safetyIncidents = value; })
+      count("safetyIncidents", "report_count_safety_incidents").then(value => { report.safetyIncidents = value; })
     );
   }
 

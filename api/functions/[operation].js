@@ -37,20 +37,62 @@ function sendError(res, status, code, message, details) {
 }
 
 function backendErrorDiagnostic(error) {
-  const rawCode = error && error.code;
-  const errorCode = typeof rawCode === "number" && Number.isInteger(rawCode)
-    ? String(rawCode)
-    : typeof rawCode === "string" && /^[a-z0-9][a-z0-9_./-]{0,79}$/i.test(rawCode)
-      ? rawCode
-      : "unknown";
-  const normalizedCode = errorCode.toLowerCase();
-  const diagnostic = (category, message) => ({ errorCode, category, message });
+  const grpcCodes = {
+    ABORTED: "aborted",
+    CANCELLED: "cancelled",
+    DATA_LOSS: "data-loss",
+    DEADLINE_EXCEEDED: "deadline-exceeded",
+    FAILED_PRECONDITION: "failed-precondition",
+    INTERNAL: "internal",
+    INVALID_ARGUMENT: "invalid-argument",
+    NOT_FOUND: "not-found",
+    OUT_OF_RANGE: "out-of-range",
+    PERMISSION_DENIED: "permission-denied",
+    RESOURCE_EXHAUSTED: "resource-exhausted",
+    UNAUTHENTICATED: "unauthenticated",
+    UNAVAILABLE: "unavailable",
+    UNIMPLEMENTED: "unimplemented",
+    UNKNOWN: "unknown"
+  };
+  const normalizeCode = rawCode => {
+    if (typeof rawCode === "number" && Number.isInteger(rawCode)) return String(rawCode);
+    if (typeof rawCode !== "string" || !/^[a-z0-9][a-z0-9_./-]{0,79}$/i.test(rawCode)) return null;
+    return grpcCodes[rawCode.toUpperCase()] || rawCode.toLowerCase();
+  };
+  const chain = [];
+  const seen = new Set();
+  let current = error;
+  while (current && (typeof current === "object" || typeof current === "function")
+    && !seen.has(current) && chain.length < 8) {
+    seen.add(current);
+    chain.push(current);
+    current = current.cause;
+  }
+  const errorCode = normalizeCode(error && error.code)
+    || normalizeCode(error && error.status)
+    || "unknown";
+  const firebaseErrorCode = chain
+    .map(item => normalizeCode(item.firebaseErrorCode))
+    .find(Boolean);
+  const causeErrorCode = chain.slice(1).map(item =>
+    normalizeCode(item.code) || normalizeCode(item.status)
+  ).find(Boolean);
+  const normalizedCode = (firebaseErrorCode
+    || (!["unknown", "internal"].includes(errorCode) ? errorCode : causeErrorCode)
+    || errorCode).toLowerCase();
+  const diagnostic = (category, message) => ({
+    errorCode,
+    ...(firebaseErrorCode ? { firebaseErrorCode } : {}),
+    ...(causeErrorCode ? { causeErrorCode } : {}),
+    category,
+    message
+  });
 
   if (["7", "permission-denied", "firestore/permission-denied", "auth/insufficient-permission"].includes(normalizedCode)) {
     return diagnostic("permission-denied", "Firebase denied a backend operation; verify the service account's Firestore and Authentication permissions.");
   }
   if (["9", "failed-precondition", "firestore/failed-precondition"].includes(normalizedCode)) {
-    return diagnostic("failed-precondition", "Firestore rejected a query or operation precondition; verify indexes and query requirements.");
+    return diagnostic("failed-precondition", "Firestore rejected a query or operation precondition.");
   }
   if (["8", "resource-exhausted"].includes(normalizedCode)) {
     return diagnostic("resource-exhausted", "A Firebase service resource or quota limit was reached.");
@@ -111,8 +153,10 @@ module.exports = async function callableApi(req, res) {
     });
     return res.status(200).json({ data });
   } catch (error) {
-    const code = error && CALLABLE_CODES.has(error.code) ? error.code : "internal";
-    const message = error && CALLABLE_CODES.has(error.code) && error.message
+    const hasOperationStage = error && typeof error.adminOperationStage === "string";
+    const isCallableError = !hasOperationStage && error && CALLABLE_CODES.has(error.code);
+    const code = isCallableError ? error.code : "internal";
+    const message = isCallableError && error.message
       ? error.message
       : "The server could not complete the request.";
     if (code === "internal") {
@@ -124,6 +168,8 @@ module.exports = async function callableApi(req, res) {
         operation,
         stage,
         errorCode: diagnostic.errorCode,
+        ...(diagnostic.firebaseErrorCode ? { firebaseErrorCode: diagnostic.firebaseErrorCode } : {}),
+        ...(diagnostic.causeErrorCode ? { causeErrorCode: diagnostic.causeErrorCode } : {}),
         errorCategory: diagnostic.category,
         diagnosticMessage: diagnostic.message
       });

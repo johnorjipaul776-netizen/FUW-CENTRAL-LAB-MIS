@@ -10,8 +10,12 @@ const vm = require("node:vm");
 
 const INDEX_SOURCE = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
 const USERS_SOURCE = fs.readFileSync(path.join(__dirname, "..", "..", "public", "js", "modules", "users.js"), "utf8");
+const ASSURANCE_SOURCE = fs.readFileSync(path.join(__dirname, "..", "..", "public", "js", "modules", "equipment-assurance.js"), "utf8");
+const DASHBOARD_SOURCE = fs.readFileSync(path.join(__dirname, "..", "..", "public", "js", "modules", "dashboard.js"), "utf8");
 const TEST_EXPORTS = `\nmodule.exports.__test = {
   normalizeFirebasePrivateKey,
+  configureVercelApplicationCredentials,
+  diagnosticErrorCode,
   signalLateAuthWrite,
   acquireOperationLease,
   claimOperationAttempt,
@@ -40,6 +44,8 @@ const TEST_EXPORTS = `\nmodule.exports.__test = {
   recordEquipmentCommissioning: exports.recordEquipmentCommissioning,
   activateEquipment: exports.activateEquipment,
   setEquipmentQualification: exports.setEquipmentQualification,
+  getEquipmentAssuranceHistory: exports.getEquipmentAssuranceHistory,
+  getDashboardSummary: exports.getDashboardSummary,
   setEquipmentCalibrationRequirement: exports.setEquipmentCalibrationRequirement,
   submitEquipmentCalibration: exports.submitEquipmentCalibration,
   reviewEquipmentCalibration: exports.reviewEquipmentCalibration,
@@ -65,6 +71,7 @@ const TEST_EXPORTS = `\nmodule.exports.__test = {
   reviewTestResult: exports.reviewTestResult,
   adminCreateUser: exports.adminCreateUser,
   getAdminOperationStatus: exports.getAdminOperationStatus,
+  requestAdminOperationReconciliation: exports.requestAdminOperationReconciliation,
   getOperationalReport: exports.getOperationalReport,
   requestPasswordSetupEmail: exports.requestPasswordSetupEmail
 };\n`;
@@ -96,7 +103,10 @@ class DocumentReference {
     this.path = pathName;
     this.id = pathName.slice(pathName.lastIndexOf("/") + 1);
   }
-  async get() { return new Snapshot(this, this.database.documents.get(this.path)); }
+  async get() {
+    if (this.database.readErrors.has(this.path)) throw this.database.readErrors.get(this.path);
+    return new Snapshot(this, this.database.documents.get(this.path));
+  }
   async set(value) { this.database.documents.set(this.path, { ...value }); }
   async update(value) {
     const current = this.database.documents.get(this.path);
@@ -127,9 +137,13 @@ class QueryReference {
   }
   async get() { return this.snapshot(); }
   count() {
+    const query = this;
     return {
       async get() {
-        const count = this.query.snapshot().docs.length;
+        if (query.database.countErrors.has(query.name)) {
+          throw query.database.countErrors.get(query.name);
+        }
+        const count = query.snapshot().docs.length;
         return { data: () => ({ count }) };
       },
       query: this
@@ -169,9 +183,20 @@ class Transaction {
   async get(ref) {
     if (this.writesStarted) throw new Error("Firestore transaction read after write");
     if (ref instanceof QueryReference) return ref.snapshot();
+    if (this.database.readErrors.has(ref.path)) {
+      const error = this.database.readErrors.get(ref.path);
+      this.database.readErrors.delete(ref.path);
+      throw error;
+    }
     return new Snapshot(ref, this.database.documents.get(ref.path));
   }
-  set(ref, data) { this.writesStarted = true; this.writes.push({ type: "set", ref, data }); }
+  set(ref, data, options) {
+    if (Object.values(data).includes(DELETE_FIELD) && options?.merge !== true) {
+      throw new Error("FieldValue.delete() requires set() with merge:true or update().");
+    }
+    this.writesStarted = true;
+    this.writes.push({ type: "set", ref, data });
+  }
   update(ref, data) { this.writesStarted = true; this.writes.push({ type: "update", ref, data }); }
   create(ref, data) { this.writesStarted = true; this.writes.push({ type: "create", ref, data }); }
   delete(ref) { this.writesStarted = true; this.writes.push({ type: "delete", ref }); }
@@ -181,6 +206,9 @@ class Transaction {
       const current = staged.get(write.ref.path);
       if (this.database.failWritePath === write.ref.path) {
         this.database.failWritePath = null;
+        const injectedError = this.database.writeErrors.get(write.ref.path);
+        this.database.writeErrors.delete(write.ref.path);
+        if (injectedError) throw injectedError;
         throw new Error(`simulated transaction write failure: ${write.ref.path}`);
       }
       if (write.type === "create" && current) throw new Error(`already exists: ${write.ref.path}`);
@@ -204,6 +232,7 @@ class CollectionReference {
     const documentId = id || `auto-${++this.database.autoId}`;
     return new DocumentReference(this.database, `${this.name}/${documentId}`);
   }
+  async get() { return new QueryReference(this.database, this.name).get(); }
   where(field, operator, value) {
     return new QueryReference(this.database, this.name).where(field, operator, value);
   }
@@ -215,14 +244,19 @@ class MemoryFirestore {
   constructor() {
     this.documents = new Map();
     this.autoId = 0;
+    this.transactionCalls = 0;
     this.transactionQueue = Promise.resolve();
     this.failWritePath = null;
+    this.writeErrors = new Map();
     this.aggregateError = null;
+    this.readErrors = new Map();
+    this.countErrors = new Map();
   }
   doc(pathName) { return new DocumentReference(this, pathName); }
   collection(name) { return new CollectionReference(this, name); }
   seed(pathName, value) { this.documents.set(pathName, { ...value }); }
   async runTransaction(callback) {
+    this.transactionCalls++;
     const execution = this.transactionQueue.then(async () => {
       const transaction = new Transaction(this);
       const result = await callback(transaction);
@@ -304,10 +338,13 @@ class MemoryAuth {
   async deleteUser(uid) { this.users.delete(uid); }
 }
 
-function makeHarness({ fetchResponses = [], webApiKey = "test-web-api-key" } = {}) {
+function makeHarness({ fetchResponses = [], webApiKey = "test-web-api-key", environment = {} } = {}) {
   const db = new MemoryFirestore();
   const auth = new MemoryAuth();
   const sdkCalls = { initializeApp: 0, getFirestore: 0, getAuth: 0 };
+  const appCalls = [];
+  const exitCallbacks = [];
+  const runtimeEnv = { FIREBASE_WEB_API_KEY: webApiKey, ...environment };
   const clock = { now: 1_800_000_000_000 };
   const fetchCalls = [];
   let fetchResponseBodyReads = 0;
@@ -335,7 +372,11 @@ function makeHarness({ fetchResponses = [], webApiKey = "test-web-api-key" } = {
       Timestamp: FakeTimestamp
   };
   const fakeRequire = name => {
-    if (name === "firebase-admin/app") return { initializeApp() { sdkCalls.initializeApp++; } };
+    if (name === "firebase-admin/app") return {
+      initializeApp(options) { sdkCalls.initializeApp++; appCalls.push(options); },
+      applicationDefault() { return { kind: "application-default" }; },
+      getApps() { return []; }
+    };
     if (name === "firebase-admin/auth") return { getAuth() { sdkCalls.getAuth++; return auth; } };
     if (name === "firebase-admin/firestore") return firestoreSdk;
     if (name === "firebase-functions/v2/https") {
@@ -353,7 +394,12 @@ function makeHarness({ fetchResponses = [], webApiKey = "test-web-api-key" } = {
   const module = { exports: {} };
   const context = { module, exports: module.exports, require: fakeRequire, console, Date: ControlledDate,
     Promise, Number, Math, Set, Array, String, Object, Error, AbortSignal, fetch: fakeFetch,
-    process: { env: { FIREBASE_WEB_API_KEY: webApiKey } },
+    process: {
+      env: runtimeEnv,
+      on(event, callback) {
+        if (event === "exit") exitCallbacks.push(callback);
+      }
+    },
     __loadCaseFoldModule: () => import("unicode-case-folding") };
   // vm's dynamic-import callback needs --experimental-vm-modules. Route only this
   // package load to Node's native CommonJS dynamic-import implementation instead.
@@ -364,7 +410,8 @@ function makeHarness({ fetchResponses = [], webApiKey = "test-web-api-key" } = {
   assert.notEqual(testableSource, INDEX_SOURCE, "test harness must redirect the dynamic import");
   vm.runInNewContext(`${testableSource}${TEST_EXPORTS}`, context, { filename: "functions/index.js" });
   return {
-    db, auth, clock, sdkCalls, fetchCalls,
+    db, auth, clock, sdkCalls, appCalls, runtimeEnv, fetchCalls,
+    cleanup() { for (const callback of exitCallbacks) callback(); },
     fetchResponseBodyReads: () => fetchResponseBodyReads,
     handlers: module.exports, internals: module.exports.__test
   };
@@ -379,6 +426,57 @@ test("Functions initialize through modular Admin SDK entry points", () => {
   const harness = makeHarness();
   assert.deepEqual(harness.sdkCalls, { initializeApp: 1, getFirestore: 1, getAuth: 1 });
   assert.equal(typeof harness.handlers.adminCreateUser, "function");
+});
+
+test("operation diagnostics normalize direct, gRPC, Firebase, and nested cause codes", () => {
+  const { internals } = makeHarness();
+  assert.equal(internals.diagnosticErrorCode({ code: 9 }), "9");
+  assert.equal(internals.diagnosticErrorCode({ code: "FAILED_PRECONDITION" }), "failed-precondition");
+  assert.equal(internals.diagnosticErrorCode({
+    code: "unknown",
+    cause: { status: "PERMISSION_DENIED" }
+  }), "permission-denied");
+  assert.equal(internals.diagnosticErrorCode({
+    code: "internal",
+    cause: { code: 9, firebaseErrorCode: "firestore/failed-precondition" }
+  }), "firestore/failed-precondition");
+});
+
+test("Vercel Admin auth uses ADC without replacing existing external credentials", () => {
+  const pem = "-----BEGIN PRIVATE KEY-----\nvercel-test-key\n-----END PRIVATE KEY-----";
+  const harness = makeHarness({
+    environment: {
+      VERCEL: "1",
+      FIREBASE_PROJECT_ID: "fuw-central-lab-mis",
+      FIREBASE_CLIENT_EMAIL: "firebase-admin@example.test",
+      FIREBASE_PRIVATE_KEY: pem
+    }
+  });
+  const generatedCredentialPath = harness.runtimeEnv.GOOGLE_APPLICATION_CREDENTIALS;
+  try {
+    assert.equal(harness.appCalls[0].projectId, "fuw-central-lab-mis");
+    assert.deepEqual(harness.appCalls[0].credential, { kind: "application-default" });
+    const serviceAccount = JSON.parse(fs.readFileSync(generatedCredentialPath, "utf8"));
+    assert.equal(serviceAccount.type, "service_account");
+    assert.equal(serviceAccount.project_id, "fuw-central-lab-mis");
+    assert.equal(serviceAccount.client_email, "firebase-admin@example.test");
+    assert.equal(serviceAccount.private_key, pem);
+  } finally {
+    harness.cleanup();
+  }
+
+  const externalCredentialPath = "C:\\vercel\\external-credentials.json";
+  const externalHarness = makeHarness({
+    environment: {
+      VERCEL: "1",
+      FIREBASE_PROJECT_ID: "fuw-central-lab-mis",
+      FIREBASE_CLIENT_EMAIL: "firebase-admin@example.test",
+      FIREBASE_PRIVATE_KEY: pem,
+      GOOGLE_APPLICATION_CREDENTIALS: externalCredentialPath
+    }
+  });
+  assert.equal(externalHarness.runtimeEnv.GOOGLE_APPLICATION_CREDENTIALS, externalCredentialPath);
+  externalHarness.cleanup();
 });
 
 test("operational report authorizes an active administrator and filters invoice totals", async () => {
@@ -403,6 +501,7 @@ test("operational report authorizes an active administrator and filters invoice 
   assert.equal(report.totalInvoicedKobo, 1250);
   assert.equal(report.totalPaidKobo, 550);
   assert.equal(report.totalOutstandingKobo, 700);
+  assert.equal(db.transactionCalls, 0, "report authorization should not open a write transaction");
 });
 
 test("operational report rejects unauthenticated, inactive, and unauthorized users", async () => {
@@ -453,7 +552,43 @@ test("operational report propagates Firestore aggregation failures", async () =>
 
   await assert.rejects(internals.getOperationalReport({
     auth: { uid: ADMIN_UID }, data: {}
-  }), error => error === queryError);
+  }), error => error === queryError && error.adminOperationStage === "report_invoice_totals");
+});
+
+test("operational report preserves Firebase errors and identifies every failed Firestore stage", async () => {
+  const stages = [
+    { stage: "report_authorization_profile_read", path: `users/${ADMIN_UID}` },
+    { stage: "report_count_equipment", collection: "equipment" },
+    { stage: "report_count_samples", collection: "samples" },
+    { stage: "report_count_sample_tests", collection: "sampleTests" },
+    { stage: "report_count_test_results", collection: "testResults" },
+    { stage: "report_count_appointments", collection: "appointments" },
+    { stage: "report_count_safety_incidents", collection: "safetyIncidents" },
+    { stage: "report_count_reagents", collection: "reagents" },
+    { stage: "report_count_reagent_stock_batches", collection: "reagentStockBatches" },
+    { stage: "report_count_invoices", collection: "invoices" },
+    { stage: "report_count_payments", collection: "payments" },
+    { stage: "report_invoice_totals", aggregate: true }
+  ];
+
+  for (const { stage, path: profilePath, collection, aggregate } of stages) {
+    const { db, internals } = makeHarness();
+    db.seed(`users/${ADMIN_UID}`, { role: "administrator", status: "active" });
+    const firestoreError = Object.assign(new Error("internal Firestore detail"), {
+      code: 9,
+      firebaseErrorCode: "firestore/failed-precondition"
+    });
+    if (profilePath) db.readErrors.set(profilePath, firestoreError);
+    if (collection) db.countErrors.set(collection, firestoreError);
+    if (aggregate) db.aggregateError = firestoreError;
+
+    await assert.rejects(internals.getOperationalReport({
+      auth: { uid: ADMIN_UID }, data: {}
+    }), error => error === firestoreError
+      && error.code === 9
+      && error.firebaseErrorCode === "firestore/failed-precondition"
+      && error.adminOperationStage === stage, `expected failure stage ${stage}`);
+  }
 });
 
 test("User Management displays separate account, role-sync and password-email states", () => {
@@ -674,6 +809,149 @@ test("authorized operation status checks drain pending work and return verified 
   assert.equal(status.currentAuthStatus, "synchronized");
   assert.equal(status.workerBusy, false);
   assert.equal(status.workerProcessed, 1);
+  assert.equal(auth.users.get(TARGET_UID).customClaims.role, "scientist");
+});
+
+test("auth marker creation and updates replace stale fields, retry commit failures, and reconcile", async () => {
+  for (const markerExists of [false, true]) {
+    const { db, auth, clock, internals } = makeHarness();
+    seedAdminAndTarget(db);
+    seedOperation(db);
+    seedAuth(auth);
+    const markerPath = `adminReconciliations/${TARGET_UID}`;
+    if (markerExists) {
+      db.seed(markerPath, {
+        targetUid: TARGET_UID,
+        operationId: OPERATION_ID,
+        version: 4,
+        requestedProfileSequence: 7,
+        includeDisabled: false,
+        state: "synchronized",
+        attempts: 2,
+        manualRetryCount: 1,
+        nextAttemptAt: new FakeTimestamp(clock.now + 60_000),
+        lastError: "stale failure detail",
+        lastErrorCode: "internal",
+        lastErrorStage: "old_stage"
+      });
+    }
+
+    const sensitiveText = "private Firestore transaction details";
+    const grpcCause = Object.assign(new Error(sensitiveText), {
+      code: 9,
+      firebaseErrorCode: "firestore/failed-precondition"
+    });
+    const transactionError = new Error("wrapped Firestore failure", { cause: grpcCause });
+    db.failWritePath = markerPath;
+    db.writeErrors.set(markerPath, transactionError);
+    const diagnostics = [];
+    const originalConsoleError = console.error;
+    console.error = (...args) => diagnostics.push(args);
+
+    let status;
+    try {
+      status = await internals.getAdminOperationStatus({
+        auth: { uid: ADMIN_UID },
+        data: { operationId: OPERATION_ID }
+      });
+    } finally {
+      console.error = originalConsoleError;
+    }
+
+    const failedOperation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
+    assert.equal(status.state, "pending");
+    assert.equal(status.pendingReason, "retry_backoff");
+    assert.equal(status.errorCode, "firestore/failed-precondition");
+    assert.equal(status.errorStage, "firestore_auth_marker_commit");
+    assert.equal(failedOperation.attempts, 1);
+    assert.equal(failedOperation.lastErrorCode, "firestore/failed-precondition");
+    assert.equal(failedOperation.lastErrorStage, "firestore_auth_marker_commit");
+    assert.equal(diagnostics[0][1].stage, "firestore_auth_marker_commit");
+    assert.equal(diagnostics[0][1].firebaseErrorCode, "firestore/failed-precondition");
+    assert.equal(diagnostics[0][1].originalErrorCode, "9");
+    assert.equal(JSON.stringify(diagnostics).includes(sensitiveText), false);
+    assert.equal(status.errorSummary.includes(sensitiveText), false);
+
+    clock.now += 30_000;
+    status = await internals.getAdminOperationStatus({
+      auth: { uid: ADMIN_UID },
+      data: { operationId: OPERATION_ID }
+    });
+
+    const synchronizedMarker = (await db.doc(markerPath).get()).data();
+    assert.equal(status.state, "synchronized");
+    assert.equal(synchronizedMarker.state, "synchronized");
+    assert.equal(synchronizedMarker.version, markerExists ? 5 : 1);
+    assert.equal(Object.hasOwn(synchronizedMarker, "nextAttemptAt"), false);
+    assert.equal(Object.hasOwn(synchronizedMarker, "lastError"), false);
+    assert.equal(Object.hasOwn(synchronizedMarker, "lastErrorCode"), false);
+    assert.equal(Object.hasOwn(synchronizedMarker, "lastErrorStage"), false);
+  }
+});
+
+test("auth marker transaction read failures retain nested gRPC codes and exact stages", async () => {
+  const { db, auth, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedOperation(db);
+  seedAuth(auth);
+  const sensitiveText = "private transaction read details";
+  const firestoreError = new Error("Firestore wrapper", {
+    cause: Object.assign(new Error(sensitiveText), { status: "FAILED_PRECONDITION" })
+  });
+  db.readErrors.set(`adminReconciliations/${TARGET_UID}`, firestoreError);
+  const diagnostics = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args);
+
+  let status;
+  try {
+    status = await internals.getAdminOperationStatus({
+      auth: { uid: ADMIN_UID },
+      data: { operationId: OPERATION_ID }
+    });
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  assert.equal(status.state, "pending");
+  assert.equal(status.errorCode, "failed-precondition");
+  assert.equal(status.errorStage, "firestore_auth_marker_signal_read");
+  assert.equal(diagnostics[0][1].stage, "firestore_auth_marker_signal_read");
+  assert.equal(diagnostics[0][1].errorCode, "failed-precondition");
+  assert.equal(JSON.stringify(diagnostics).includes(sensitiveText), false);
+  assert.equal(status.errorSummary.includes(sensitiveText), false);
+});
+
+test("manual reconciliation retries a terminal operation and synchronizes its marker", async () => {
+  const { db, auth, internals } = makeHarness();
+  seedAdminAndTarget(db);
+  seedAuth(auth);
+  seedOperation(db, { state: "needs_attention", attempts: 8 });
+  db.seed(`adminReconciliations/${TARGET_UID}`, {
+    targetUid: TARGET_UID,
+    operationId: OPERATION_ID,
+    version: 8,
+    requestedProfileSequence: 7,
+    includeDisabled: false,
+    state: "needs_attention",
+    attempts: 8,
+    manualRetryCount: 0,
+    lastError: "previous safe failure"
+  });
+
+  const result = await internals.requestAdminOperationReconciliation({
+    auth: { uid: ADMIN_UID },
+    data: { operationId: OPERATION_ID }
+  });
+  const operation = (await db.doc(`adminOperations/${OPERATION_ID}`).get()).data();
+  const signal = (await db.doc(`adminReconciliations/${TARGET_UID}`).get()).data();
+
+  assert.equal(result.alreadyRequested, false);
+  assert.equal(result.state, "synchronized");
+  assert.equal(operation.state, "synchronized");
+  assert.equal(operation.manualRetryCount, 1);
+  assert.equal(signal.state, "synchronized");
+  assert.equal(signal.manualRetryCount, 1);
   assert.equal(auth.users.get(TARGET_UID).customClaims.role, "scientist");
 });
 
@@ -1069,6 +1347,11 @@ test("user creation sends Firebase's password reset email for the provisioned ac
   const createdProfile = (await db.doc("users/test-user-1").get()).data();
   assert.equal(createdProfile.passwordSetupEmailStatus, "accepted");
   assert.equal(createdProfile.passwordSetupEmailAttempts, 1);
+  const authMarker = (await db.doc("adminReconciliations/test-user-1").get()).data();
+  assert.equal(authMarker.state, "synchronized");
+  assert.equal(authMarker.targetUid, created.uid);
+  assert.equal(authMarker.operationId, created.operationId);
+  assert.equal(authMarker.requestedProfileSequence, createdProfile.lastAdminOperationSequence);
   const emailOperation = (await db.doc("passwordSetupEmailOperations/test-user-1").get()).data();
   assert.equal(emailOperation.state, "accepted");
   assert.equal(Object.hasOwn(emailOperation, "requestIp"), false);
@@ -2193,6 +2476,84 @@ test("commissioning records documented checks and only accepted records permit a
   assert.equal(db.count("equipmentCommissioningRecords"), 2);
   assert.equal(db.count("equipmentCommissioningEvents"), 3);
   assert.equal(db.count("auditLogs"), 3);
+});
+
+test("equipment assurance history requires an active profile and returns calibration only to qualified staff", async () => {
+  const { db, handlers } = makeHarness();
+  seedBookingFixture(db, { requesterRole: "student" });
+  db.seed("equipmentQualifications/booking-supervisor", {
+    uid: "booking-supervisor", calibratorStatus: "active", reviewerStatus: "revoked"
+  });
+  db.seed("equipmentCalibrationRecords/cal-1", {
+    equipmentId: "booking-equipment", performedBy: "booking-supervisor", reviewStatus: "pending"
+  });
+  db.seed("equipmentServiceRecords/fault-1", {
+    equipmentId: "booking-equipment", kind: "fault", state: "open"
+  });
+
+  await assert.rejects(bookingCall({ handlers }, "getEquipmentAssuranceHistory", null, {
+    equipmentId: "booking-equipment"
+  }), error => error.code === "unauthenticated");
+  const qualified = await bookingCall({ handlers }, "getEquipmentAssuranceHistory", "booking-supervisor", {
+    equipmentId: "booking-equipment"
+  });
+  assert.equal(qualified.records.calibration.length, 1);
+  assert.equal(qualified.records.faults.length, 1);
+
+  const student = await bookingCall({ handlers }, "getEquipmentAssuranceHistory", "booking-requester", {
+    equipmentId: "booking-equipment"
+  });
+  assert.equal(Object.hasOwn(student.records, "calibration"), false);
+  assert.equal(Object.hasOwn(student.records, "inspections"), false);
+  assert.equal(Object.hasOwn(student.records, "faults"), false);
+  assert.equal(student.qualificationRecords.length, 0);
+
+  db.seed("users/inactive-history-user", { role: "technician", status: "suspended" });
+  await assert.rejects(bookingCall({ handlers }, "getEquipmentAssuranceHistory", "inactive-history-user", {
+    equipmentId: "booking-equipment"
+  }), error => error.code === "permission-denied");
+});
+
+test("equipment assurance frontend reads history through the authorized callable", () => {
+  assert.match(ASSURANCE_SOURCE, /getEquipmentAssuranceHistory/);
+  assert.match(ASSURANCE_SOURCE, /CALLABLES\.getEquipmentAssuranceHistory/);
+  assert.doesNotMatch(ASSURANCE_SOURCE, /getDocs\(|getDoc\(|collection\(db/);
+});
+
+test("dashboard summary reports real equipment status and requires an active profile", async () => {
+  const { db, internals } = makeHarness();
+  db.seed("users/dashboard-user", { role: "researcher", status: "active" });
+  db.seed("equipment/operational", {
+    lifecycleStatus: "active", operationalStatus: "operational", calibrationRequired: true, calibrationStatus: "current"
+  });
+  db.seed("equipment/attention", {
+    lifecycleStatus: "active", operationalStatus: "out_of_service", calibrationRequired: true, calibrationStatus: "due"
+  });
+  db.seed("equipment/commissioning", { lifecycleStatus: "commissioning", operationalStatus: "operational" });
+
+  const summary = await internals.getDashboardSummary({ auth: { uid: "dashboard-user" }, data: {} });
+  assert.equal(summary.equipment.total, 3);
+  assert.equal(summary.equipment.operational, 1);
+  assert.equal(summary.equipment.attention, 2);
+  const emptyHarness = makeHarness();
+  emptyHarness.db.seed("users/dashboard-user", { role: "researcher", status: "active" });
+  const emptySummary = await emptyHarness.internals.getDashboardSummary({
+    auth: { uid: "dashboard-user" }, data: {}
+  });
+  assert.equal(emptySummary.equipment.total, 0);
+  assert.equal(emptySummary.equipment.operational, 0);
+  assert.equal(emptySummary.equipment.attention, 0);
+  await assertCallableCode(internals.getDashboardSummary({ auth: null, data: {} }), "unauthenticated");
+  db.seed("users/inactive-dashboard-user", { role: "scientist", status: "suspended" });
+  await assertCallableCode(internals.getDashboardSummary({ auth: { uid: "inactive-dashboard-user" }, data: {} }), "permission-denied");
+});
+
+test("dashboard distinguishes empty equipment from failed requests and follows role navigation", () => {
+  assert.match(DASHBOARD_SOURCE, /getDashboardSummary/);
+  assert.match(DASHBOARD_SOURCE, /No equipment records/);
+  assert.match(DASHBOARD_SOURCE, /Dashboard data unavailable/);
+  assert.match(DASHBOARD_SOURCE, /navFor\(s\.role\)/);
+  assert.doesNotMatch(DASHBOARD_SOURCE, /Foundation build/);
 });
 
 test("qualification changes preserve history and only qualified different staff can review calibration", async () => {
