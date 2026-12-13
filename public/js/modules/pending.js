@@ -1,5 +1,5 @@
 import { waitForUser, logout } from "../auth/session.js";
-import { isDevelopment, useEmulators } from "../config/firebase.js";
+import { isDevelopment, useEmulators } from "../config/firebase-app.js";
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);

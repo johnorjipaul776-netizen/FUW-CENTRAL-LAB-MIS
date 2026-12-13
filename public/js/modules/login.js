@@ -1,4 +1,4 @@
-import { auth, isDevelopment, useEmulators } from "../config/firebase.js";
+import { auth, isDevelopment, useEmulators } from "../config/firebase-app.js";
 import { signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { friendlyAuthError, waitForUser } from "../auth/session.js";
 import { alertBox } from "../components/ui.js";

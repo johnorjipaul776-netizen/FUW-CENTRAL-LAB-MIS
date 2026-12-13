@@ -1,7 +1,7 @@
 import { requireSession } from "../auth/session.js";
 import { mountShell } from "../layouts/shell.js";
 import { esc } from "../utils/dom.js";
-import { collection, getDocs } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { collection, getDocs, query, where } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { httpsCallable } from "../config/callable-api.js";
 import { db, functions } from "../config/firebase.js";
 
@@ -134,7 +134,7 @@ async function refresh() {
   catalogueRoot.textContent = "Loading test catalogue…";
   const [testSnapshot, sampleSnapshot] = await Promise.all([
     getDocs(collection(db, "labTests")),
-    getDocs(collection(db, "samples"))
+    getDocs(query(collection(db, "samples"), where("status", "==", "received")))
   ]);
 
   tests = testSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))

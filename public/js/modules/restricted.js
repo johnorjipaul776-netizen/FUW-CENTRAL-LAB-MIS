@@ -1,6 +1,6 @@
 import { alertBox } from "../components/ui.js";
 import { logout } from "../auth/session.js";
-import { isDevelopment } from "../config/firebase.js";
+import { isDevelopment } from "../config/firebase-app.js";
 const r = new URLSearchParams(location.search).get("reason");
 const messages = {
   suspended: ["danger", "Account suspended", "This account has been suspended. Contact the laboratory administrator."],

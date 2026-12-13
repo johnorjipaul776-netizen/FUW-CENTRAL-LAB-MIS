@@ -1,4 +1,4 @@
-import { auth } from "../config/firebase.js";
+import { auth } from "../config/firebase-app.js";
 import { sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { alertBox } from "../components/ui.js";
 const $ = id => document.getElementById(id);

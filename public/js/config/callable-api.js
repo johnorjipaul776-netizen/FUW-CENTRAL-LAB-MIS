@@ -1,5 +1,5 @@
-import { httpsCallable as firebaseHttpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
-import { auth, useEmulators } from "./firebase.js";
+import { auth, useEmulators } from "./firebase-app.js";
+import { getEmulatorCallable } from "./firebase.js";
 
 function callableError(code, message, details) {
   const error = new Error(message);
@@ -9,8 +9,13 @@ function callableError(code, message, details) {
   return error;
 }
 
-export function httpsCallable(functions, name) {
-  if (useEmulators) return firebaseHttpsCallable(functions, name);
+export function httpsCallable(_functions, name) {
+  if (useEmulators) {
+    return async data => {
+      const callable = await getEmulatorCallable(name);
+      return callable(data);
+    };
+  }
 
   return async data => {
     const user = auth.currentUser;

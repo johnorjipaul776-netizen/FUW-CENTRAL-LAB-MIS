@@ -1,8 +1,7 @@
 ﻿// Centralized authentication state and protected-page checks.
 // Authorization comes from Admin SDK / Cloud Functions claims; the client cannot write profiles.
-import { auth, db, isDevelopment, useEmulators } from "../config/firebase.js";
+import { auth, isDevelopment, useEmulators } from "../config/firebase-app.js";
 import { onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { ROLES, canAccess } from "../config/roles.js";
 
 let currentUser = null;
@@ -99,6 +98,10 @@ export async function requireSession(pageId) {
   let profileId;
 
   try {
+    const [{ db }, { doc, getDoc }] = await Promise.all([
+      import("../config/firebase.js"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js")
+    ]);
     const snapshot = await getDoc(doc(db, "users", user.uid));
 
     if (!snapshot.exists()) {
