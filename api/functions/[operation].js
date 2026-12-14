@@ -21,6 +21,21 @@ const HTTP_STATUS = Object.freeze({
   "deadline-exceeded": 504
 });
 const CALLABLE_CODES = new Set(Object.keys(HTTP_STATUS));
+const REPORT_OPERATION = "getOperationalReport";
+const REPORT_STAGES = new Set([
+  "report_authorization_profile_read",
+  "report_count_equipment",
+  "report_count_samples",
+  "report_count_sample_tests",
+  "report_count_test_results",
+  "report_count_appointments",
+  "report_count_safety_incidents",
+  "report_count_reagents",
+  "report_count_reagent_stock_batches",
+  "report_count_invoices",
+  "report_count_payments",
+  "report_invoice_totals"
+]);
 const INVALID_TOKEN_CODES = new Set([
   "auth/argument-error",
   "auth/id-token-expired",
@@ -162,8 +177,10 @@ module.exports = async function callableApi(req, res) {
     if (code === "internal") {
       const diagnostic = backendErrorDiagnostic(error);
       const rawStage = error && error.adminOperationStage;
-      const stage = typeof rawStage === "string" && /^[a-z][a-z0-9_]{0,59}$/.test(rawStage)
-        ? rawStage : "request_handler";
+      const stage = operation === REPORT_OPERATION
+        ? (REPORT_STAGES.has(rawStage) ? rawStage : "request_handler")
+        : (typeof rawStage === "string" && /^[a-z][a-z0-9_]{0,59}$/.test(rawStage)
+          ? rawStage : "request_handler");
       console.error("[FUW-CLMIS API] Callable failed", {
         operation,
         stage,
@@ -174,6 +191,13 @@ module.exports = async function callableApi(req, res) {
         diagnosticMessage: diagnostic.message
       });
     }
-    return sendError(res, HTTP_STATUS[code], code, message, code === "internal" ? undefined : error.details);
+    const publicReportStage = operation === REPORT_OPERATION
+      && code === "internal"
+      && hasOperationStage
+      && REPORT_STAGES.has(error.adminOperationStage)
+      ? error.adminOperationStage
+      : null;
+    const safeDetails = publicReportStage ? { stage: publicReportStage } : (code === "internal" ? undefined : error.details);
+    return sendError(res, HTTP_STATUS[code], code, message, safeDetails);
   }
 };

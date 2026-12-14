@@ -301,7 +301,11 @@ test("Vercel callable keeps internal failures generic and logs safe backend diag
 
     assert.equal(response.statusCode, 500);
     assert.deepEqual(response.body, {
-      error: { status: "internal", message: "The server could not complete the request." }
+      error: {
+        status: "internal",
+        message: "The server could not complete the request.",
+        details: { stage: "report_invoice_totals" }
+      }
     });
     assert.equal(diagnostics.length, 1);
     assert.deepEqual(diagnostics[0], [
@@ -332,6 +336,13 @@ test("Vercel callable keeps internal failures generic and logs safe backend diag
     }, secondResponse);
 
     assert.equal(secondResponse.statusCode, 500);
+    assert.deepEqual(secondResponse.body, {
+      error: {
+        status: "internal",
+        message: "The server could not complete the request.",
+        details: { stage: "report_invoice_totals" }
+      }
+    });
     assert.deepEqual(diagnostics[1][1], {
       operation: "getOperationalReport",
       stage: "report_invoice_totals",
@@ -358,7 +369,11 @@ test("Vercel callable keeps internal failures generic and logs safe backend diag
 
     assert.equal(thirdResponse.statusCode, 500);
     assert.deepEqual(thirdResponse.body, {
-      error: { status: "internal", message: "The server could not complete the request." }
+      error: {
+        status: "internal",
+        message: "The server could not complete the request.",
+        details: { stage: "report_invoice_totals" }
+      }
     });
     assert.deepEqual(diagnostics[2][1], {
       operation: "getOperationalReport",
@@ -370,6 +385,28 @@ test("Vercel callable keeps internal failures generic and logs safe backend diag
     });
     assert.equal(JSON.stringify(thirdResponse.body).includes(secretText), false);
     assert.equal(JSON.stringify(diagnostics).includes(secretText), false);
+
+    backendError.adminOperationStage = "private_user_email_lookup";
+    const unapprovedStageResponse = {
+      headers: {},
+      setHeader(name, value) { this.headers[name] = value; },
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; }
+    };
+    await endpoint({
+      method: "POST",
+      query: { operation: "getOperationalReport" },
+      headers: { authorization: "Bearer test-id-token" },
+      body: { data: {} }
+    }, unapprovedStageResponse);
+
+    assert.equal(unapprovedStageResponse.statusCode, 500);
+    assert.deepEqual(unapprovedStageResponse.body, {
+      error: { status: "internal", message: "The server could not complete the request." }
+    });
+    assert.equal(diagnostics[3][1].stage, "request_handler");
+    assert.equal(JSON.stringify(unapprovedStageResponse.body).includes("private_user_email_lookup"), false);
+    assert.equal(JSON.stringify(diagnostics).includes("private_user_email_lookup"), false);
   } finally {
     console.error = originalConsoleError;
     if (priorBackend) require.cache[backendPath] = priorBackend;

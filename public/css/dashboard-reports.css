@@ -1,15 +1,53 @@
 /* Reports page */
-body[data-page="reports"] .page-section {
-  display: grid;
-  justify-items: start;
-  gap: var(--s4);
-  width: 100%;
-  min-width: 0;
+body[data-page="reports"] .page {
+  max-width: 1120px;
+  padding-top: clamp(28px, 5vw, 56px);
 }
 
-body[data-page="reports"] .section-heading {
-  max-width: 70ch;
+body[data-page="reports"] .report-section {
+  display: grid;
+  justify-items: stretch;
+  gap: var(--s5);
+  width: 100%;
+  min-width: 0;
+  padding: clamp(20px, 3vw, 36px);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(20, 43, 74, .07);
 }
+
+body[data-page="reports"] .section-heading { max-width: 70ch; }
+
+body[data-page="reports"] .section-heading h1 {
+  margin-bottom: var(--s2);
+  color: var(--primary);
+}
+
+body[data-page="reports"] .section-heading > div > p:last-child {
+  color: var(--text-muted);
+}
+
+.report-eyebrow {
+  margin-bottom: var(--s1);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .12em;
+}
+
+.report-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  padding: var(--s4);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface-low);
+}
+
+.report-controls > p { color: var(--text-secondary); }
 
 .report-generate {
   min-height: 48px;
@@ -30,7 +68,83 @@ body[data-page="reports"] .section-heading {
   overflow-wrap: anywhere;
 }
 
-.report-output > p { margin-bottom: var(--s2); }
+.report-empty,
+.report-loading,
+.report-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: var(--s4);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface);
+}
+
+.report-empty strong,
+.report-error strong { display: block; margin-bottom: var(--s1); }
+.report-empty p,
+.report-error p { color: var(--text-secondary); }
+
+.report-empty__mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: var(--r);
+  background: var(--primary-container);
+  color: var(--primary);
+  font-size: 20px;
+}
+
+.report-loading { align-items: center; color: var(--text-secondary); }
+.report-loading .spinner { flex: 0 0 20px; }
+.report-error { border-color: var(--danger); background: var(--danger-bg); color: var(--on-danger); }
+.report-error p { color: inherit; }
+
+.report-result-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s4);
+  margin-bottom: var(--s4);
+}
+
+.report-result-head h2 { color: var(--primary); }
+
+.report-meta {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: var(--s1) var(--s3);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.report-meta strong { color: var(--text); font-weight: 600; }
+
+.report-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.report-table th,
+.report-table td {
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.report-table th {
+  background: var(--surface-low);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.report-table td:last-child { font-variant-numeric: tabular-nums; font-weight: 600; }
+.report-table tbody tr:last-child td { border-bottom: 0; }
+.table-responsive { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r); }
 
 /* Dashboard content should shrink with its available column. */
 body[data-page="dashboard"] .page,
@@ -77,6 +191,10 @@ body[data-page="dashboard"] [data-dashboard-equipment] > .grid > .card strong {
 
 @media (max-width: 639px) {
   body[data-page="reports"] .report-generate { width: 100%; }
+  body[data-page="reports"] .report-controls { align-items: stretch; flex-direction: column; }
+  body[data-page="reports"] .report-meta { grid-template-columns: 1fr; }
+  body[data-page="reports"] .report-table th,
+  body[data-page="reports"] .report-table td { padding: var(--s2) var(--s3); }
   body[data-page="dashboard"] .dashboard-equipment,
   body[data-page="dashboard"] .dashboard-modules,
   body[data-page="dashboard"] .dashboard-equipment .card { padding: var(--s4); }
