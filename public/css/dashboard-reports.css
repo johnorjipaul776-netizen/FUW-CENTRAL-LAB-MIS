@@ -1,0 +1,84 @@
+/* Reports page */
+body[data-page="reports"] .page-section {
+  display: grid;
+  justify-items: start;
+  gap: var(--s4);
+  width: 100%;
+  min-width: 0;
+}
+
+body[data-page="reports"] .section-heading {
+  max-width: 70ch;
+}
+
+.report-generate {
+  min-height: 48px;
+  padding-inline: var(--s6);
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow: 0 3px 10px rgba(20, 43, 74, .2);
+}
+
+.report-generate:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.report-output {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.report-output > p { margin-bottom: var(--s2); }
+
+/* Dashboard content should shrink with its available column. */
+body[data-page="dashboard"] .page,
+body[data-page="dashboard"] .stack,
+body[data-page="dashboard"] .grid,
+body[data-page="dashboard"] .card {
+  min-width: 0;
+}
+
+body[data-page="dashboard"] .dashboard-modules {
+  grid-column: span 2;
+}
+
+body[data-page="dashboard"] .dashboard-modules .row {
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+body[data-page="dashboard"] .dashboard-modules .badge {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+body[data-page="dashboard"] .dashboard-equipment .card__head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+body[data-page="dashboard"] [data-dashboard-equipment] > .grid > .card {
+  display: grid;
+  gap: var(--s2);
+  align-content: start;
+  overflow-wrap: anywhere;
+}
+
+body[data-page="dashboard"] [data-dashboard-equipment] > .grid > .card strong {
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  line-height: 1.15;
+}
+
+@media (max-width: 1023px) {
+  body[data-page="dashboard"] .dashboard-modules { grid-column: auto; }
+}
+
+@media (max-width: 639px) {
+  body[data-page="reports"] .report-generate { width: 100%; }
+  body[data-page="dashboard"] .dashboard-equipment,
+  body[data-page="dashboard"] .dashboard-modules,
+  body[data-page="dashboard"] .dashboard-equipment .card { padding: var(--s4); }
+  body[data-page="dashboard"] .dashboard-equipment .card__head { display: block; }
+}
