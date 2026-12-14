@@ -1,12 +1,11 @@
-import { collection, doc, getDoc, getDocs, query, where } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { httpsCallable } from "../config/callable-api.js";
 import { alertBox, badge, confirmDialog, emptyState, loadingState } from "../components/ui.js";
 import { esc } from "../utils/dom.js";
-import { db, functions } from "../config/firebase.js";
+import { functions } from "../config/firebase.js";
 import { displayStatus, formatLagosDateTime } from "./equipment-model.js";
 
 const CALLABLES = Object.freeze(Object.fromEntries([
-  "recordEquipmentCommissioning", "activateEquipment", "setEquipmentQualification",
+  "recordEquipmentCommissioning", "activateEquipment", "setEquipmentQualification", "getEquipmentAssuranceHistory",
   "setEquipmentCalibrationRequirement", "submitEquipmentCalibration", "reviewEquipmentCalibration",
   "scheduleEquipmentMaintenance", "startEquipmentMaintenance", "completeEquipmentMaintenance",
   "verifyEquipmentMaintenance", "reportEquipmentFault", "resolveEquipmentFault",
@@ -17,14 +16,7 @@ const MANAGERS = new Set(["administrator", "director"]);
 const TECHNICAL = new Set(["technician", "scientist", "senior_scientist"]);
 const MAINTENANCE = new Set(["administrator", "director", "coordinator", ...TECHNICAL]);
 const SAFETY = new Set(["administrator", "director", "safety_officer"]);
-const HISTORY_COLLECTIONS = Object.freeze({
-  commissioning: "equipmentCommissioningRecords",
-  calibration: "equipmentCalibrationRecords",
-  maintenance: "equipmentMaintenanceRecords",
-  faults: "equipmentServiceRecords",
-  inspections: "equipmentSafetyInspections",
-  holds: "equipmentSafetyHolds"
-});
+const HISTORY_CATEGORIES = Object.freeze(["commissioning", "calibration", "maintenance", "faults", "inspections", "holds"]);
 
 function messageFor(error) {
   const code = String(error?.code || "").replace(/^functions\//, "");
@@ -84,7 +76,7 @@ export async function mountEquipmentAssurance(root, { session, getEquipmentRecor
   const feedback = root.querySelector("[data-assurance-feedback]");
   const statusLine = root.querySelector("[data-assurance-status]");
   const pending = new Set();
-  let records = Object.fromEntries(Object.keys(HISTORY_COLLECTIONS).map(key => [key, []]));
+  let records = {};
   let qualificationRecords = [];
   let ownQualification = {};
 
@@ -116,8 +108,12 @@ export async function mountEquipmentAssurance(root, { session, getEquipmentRecor
 
   function renderRecordList(key) {
     const target = root.querySelector(`[data-history="${key}"]`);
-    const list = records[key] || [];
     if (!target) return;
+    if (!Object.hasOwn(records, key)) {
+      target.innerHTML = alertBox("warning", "Access restricted", "Your current role or qualification does not allow access to this history.");
+      return;
+    }
+    const list = records[key];
     if (!list.length) { target.innerHTML = emptyState("No records", "No history is recorded for this equipment yet."); return; }
     target.innerHTML = `<div class="equipment-assurance__records">${list.map(item => {
       const id = item.id;
@@ -149,35 +145,27 @@ export async function mountEquipmentAssurance(root, { session, getEquipmentRecor
   async function refreshRecords() {
     const equipment = selectedEquipment();
     if (!equipment) {
-      for (const key of Object.keys(HISTORY_COLLECTIONS)) root.querySelector(`[data-history="${key}"]`).innerHTML = emptyState("Choose equipment", "Select equipment to view its records.");
+      for (const key of HISTORY_CATEGORIES) root.querySelector(`[data-history="${key}"]`).innerHTML = emptyState("Choose equipment", "Select equipment to view its records.");
       renderStatus();
       return;
     }
-    for (const key of Object.keys(HISTORY_COLLECTIONS)) root.querySelector(`[data-history="${key}"]`).innerHTML = loadingState();
+    for (const key of HISTORY_CATEGORIES) root.querySelector(`[data-history="${key}"]`).innerHTML = loadingState();
     try {
-      const entries = await Promise.all(Object.entries(HISTORY_COLLECTIONS).map(async ([key, name]) => {
-        const snapshot = await getDocs(query(collection(db, name), where("equipmentId", "==", equipment.id)));
-        return [key, snapshot.docs.map(item => ({ ...item.data(), id: item.id }))];
-      }));
-      records = Object.fromEntries(entries);
+      const response = await CALLABLES.getEquipmentAssuranceHistory({ equipmentId: equipment.id });
+      records = response.data.records;
       for (const list of Object.values(records)) list.sort((a, b) => String(dateValue(b.createdAt || b.performedAt || b.inspectedAt || b.reportedAt || b.appliedAt)).localeCompare(String(dateValue(a.createdAt || a.performedAt || a.inspectedAt || a.reportedAt || a.appliedAt))));
-      for (const key of Object.keys(HISTORY_COLLECTIONS)) renderRecordList(key);
-      const qualificationRef = doc(db, "equipmentQualifications", session.user.uid);
-      const qualificationSnapshot = await getDoc(qualificationRef);
-      ownQualification = qualificationSnapshot.exists() ? qualificationSnapshot.data() : {};
+      ownQualification = response.data.ownQualification;
+      qualificationRecords = response.data.qualificationRecords;
+      for (const key of HISTORY_CATEGORIES) renderRecordList(key);
       const reviewList = root.querySelector("[data-calibration-review-list]");
       if (reviewList) {
-        const waiting = records.calibration.filter(item => item.reviewStatus === "pending");
+        const waiting = (records.calibration || []).filter(item => item.reviewStatus === "pending");
         reviewList.innerHTML = waiting.length ? waiting.map(item => `<article class="equipment-assurance__record"><strong>${esc(item.id)}</strong> ${recordStatus(item)}<p>Performed by ${esc(item.performedBy || "Unknown")} · ${esc(displayStatus(item.outcome))} · Due ${esc(dateValue(item.nextDueAt))}</p></article>`).join("") : emptyState("No calibration reviews pending", "No calibration records currently await review.");
       }
-      if (isManager) {
-        const qualificationSnapshotAll = await getDocs(collection(db, "equipmentQualifications"));
-        qualificationRecords = qualificationSnapshotAll.docs.map(item => ({ ...item.data(), id: item.id }));
-        renderQualificationList();
-      }
+      if (isManager) renderQualificationList();
       renderStatus();
     } catch (error) {
-      for (const key of Object.keys(HISTORY_COLLECTIONS)) root.querySelector(`[data-history="${key}"]`).innerHTML = alertBox("danger", "Unable to load equipment history", messageFor(error));
+      for (const key of HISTORY_CATEGORIES) root.querySelector(`[data-history="${key}"]`).innerHTML = alertBox("danger", "Unable to load equipment history", messageFor(error));
       showFeedback("danger", "History unavailable", messageFor(error));
     }
   }
