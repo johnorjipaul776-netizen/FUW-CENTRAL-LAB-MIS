@@ -1,50 +1,277 @@
-﻿.page-section {
+body[data-page="appointments"] .main-col {
+  min-width: 0;
+}
+
+body[data-page="appointments"] .page,
+body[data-page="appointments"] .page-section,
+body[data-page="appointments"] #appointment-list {
+  min-width: 0;
+  max-width: 100%;
+}
+
+body[data-page="appointments"] .page-section {
   display: grid;
   gap: var(--s4);
   margin-bottom: var(--s6);
 }
 
-.page-section h2 {
+body[data-page="appointments"] .page-section:last-of-type {
+  margin-bottom: 0;
+}
+
+body[data-page="appointments"] .page-section h2 {
   margin: 0;
   font-size: 18px;
   font-weight: 700;
 }
 
-.form-card {
+body[data-page="appointments"] .form-card {
   display: grid;
   gap: var(--s4);
-  padding: var(--s5);
+  min-width: 0;
+  padding: var(--s6);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r);
 }
 
-.form-card label {
+body[data-page="appointments"] .form-card > p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+body[data-page="appointments"] .form-card label {
   display: grid;
+  align-content: start;
   gap: var(--s2);
+  min-width: 0;
+  font-size: 13px;
   font-weight: 600;
+  color: var(--text);
 }
 
-.form-card input,
-.form-card textarea {
+body[data-page="appointments"] .form-card input,
+body[data-page="appointments"] .form-card select,
+body[data-page="appointments"] .form-card textarea {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: 40px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 400;
+  transition: border-color var(--t-state), box-shadow var(--t-state);
 }
 
-.table-responsive {
+body[data-page="appointments"] .form-card textarea {
+  height: auto;
+  min-height: 96px;
+  padding: var(--s2) var(--s3);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+body[data-page="appointments"] .form-card input:focus,
+body[data-page="appointments"] .form-card select:focus,
+body[data-page="appointments"] .form-card textarea:focus {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+body[data-page="appointments"] .form-card input:focus-visible,
+body[data-page="appointments"] .form-card select:focus-visible,
+body[data-page="appointments"] .form-card textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+body[data-page="appointments"] .form-card input:disabled,
+body[data-page="appointments"] .form-card select:disabled,
+body[data-page="appointments"] .form-card textarea:disabled {
+  background: var(--surface-mid);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+body[data-page="appointments"] #appointment-form button[type="submit"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: end;
+  gap: var(--s2);
+  height: 40px;
+  padding: 0 var(--s4);
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--t-state);
+}
+
+body[data-page="appointments"] #appointment-form button[type="submit"]:hover:not(:disabled) {
+  background: var(--secondary);
+}
+
+body[data-page="appointments"] #appointment-form button[type="submit"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+body[data-page="appointments"] #appointment-form button[type="submit"]:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+body[data-page="appointments"] #appointment-list:not(:has(table)) {
+  padding: var(--s6);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface-low);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+body[data-page="appointments"] .table-responsive {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
 }
 
-.table-responsive table {
+body[data-page="appointments"] .table-responsive table {
   width: 100%;
+  min-width: 760px;
   border-collapse: collapse;
 }
 
-.table-responsive th,
-.table-responsive td {
-  padding: var(--s3);
+body[data-page="appointments"] .table-responsive th {
+  padding: var(--s3) var(--s4);
   text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface-low);
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 
+body[data-page="appointments"] .table-responsive td {
+  padding: var(--s3) var(--s4);
+  text-align: left;
+  font-size: 13px;
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+body[data-page="appointments"] .table-responsive td:first-child,
+body[data-page="appointments"] .table-responsive td:nth-child(4),
+body[data-page="appointments"] .table-responsive td:nth-child(5),
+body[data-page="appointments"] .table-responsive td:nth-child(6),
+body[data-page="appointments"] .table-responsive td:last-child {
+  white-space: nowrap;
+}
+
+body[data-page="appointments"] .table-responsive tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+body[data-page="appointments"] .table-responsive tbody tr:hover {
+  background: var(--surface-low);
+}
+
+body[data-page="appointments"] .table-responsive td button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 var(--s3);
+  margin-right: var(--s2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--t-state), border-color var(--t-state);
+}
+
+body[data-page="appointments"] .table-responsive td button:last-child {
+  margin-right: 0;
+}
+
+body[data-page="appointments"] .table-responsive td button:hover:not(:disabled) {
+  background: var(--surface-mid);
+}
+
+body[data-page="appointments"] .table-responsive td button[data-complete] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+
+body[data-page="appointments"] .table-responsive td button[data-complete]:hover:not(:disabled) {
+  background: var(--secondary);
+  border-color: var(--secondary);
+}
+
+body[data-page="appointments"] .table-responsive td button[data-reject],
+body[data-page="appointments"] .table-responsive td button[data-cancel] {
+  border-color: var(--danger);
+  color: var(--on-danger);
+}
+
+body[data-page="appointments"] .table-responsive td button[data-reject]:hover:not(:disabled),
+body[data-page="appointments"] .table-responsive td button[data-cancel]:hover:not(:disabled) {
+  background: var(--danger-bg);
+}
+
+body[data-page="appointments"] .table-responsive td button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+body[data-page="appointments"] .table-responsive td button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+body[data-page="appointments"] #appointment-feedback:empty {
+  display: none;
+}
+
+body[data-page="appointments"] #appointment-feedback {
+  margin-top: var(--s4);
+}
+
+@media (max-width: 639px) {
+  body[data-page="appointments"] .form-card {
+    padding: var(--s4);
+  }
+
+  body[data-page="appointments"] #appointment-form button[type="submit"] {
+    width: 100%;
+    justify-self: stretch;
+  }
+
+  body[data-page="appointments"] #appointment-list:not(:has(table)) {
+    padding: var(--s4);
+  }
+}
