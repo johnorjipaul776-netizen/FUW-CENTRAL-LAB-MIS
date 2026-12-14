@@ -9,34 +9,24 @@ const { createRequire } = require("node:module");
 const root = path.resolve(__dirname, "../..");
 const rootRequire = createRequire(path.join(root, "package.json"));
 
-test("Firestore indexes support the filtered invoice aggregations in operational reports", () => {
-  const indexFile = fs.readFileSync(path.join(root, "firestore.indexes.json"), "utf8").replace(/^\uFEFF/, "");
-  const { indexes } = JSON.parse(indexFile);
-  const invoiceIndex = indexes.find(index =>
-    index.collectionGroup === "invoices" && index.queryScope === "COLLECTION"
-  );
-
-  assert.ok(invoiceIndex, "missing composite index for filtered invoice report totals");
-  assert.deepEqual(
-    invoiceIndex.fields.map(({ fieldPath, order }) => [fieldPath, order]),
-    [
-      ["status", "ASCENDING"],
-      ["totalKobo", "ASCENDING"],
-      ["paidKobo", "ASCENDING"],
-      ["balanceKobo", "ASCENDING"]
-    ]
-  );
+test("invoice report totals use a non-void query and sum each field independently", () => {
+  const backend = fs.readFileSync(path.join(root, "functions/index.js"), "utf8");
+  assert.match(backend, /db\.collection\("invoices"\)\s*\.where\("status",\s*"!=",\s*"void"\)\s*\.get\(\)/);
+  assert.match(backend, /\["totalInvoicedKobo",\s*"totalKobo"\]/);
+  assert.match(backend, /\["totalPaidKobo",\s*"paidKobo"\]/);
+  assert.match(backend, /\["totalOutstandingKobo",\s*"balanceKobo"\]/);
+  assert.doesNotMatch(backend, /AggregateField\.sum/);
 });
 
-test("Vercel root dependencies provide Firestore aggregation used by the report", () => {
-  const { getFirestore, AggregateField } = rootRequire("firebase-admin/firestore");
+test("Vercel root dependencies provide Firestore query support used by the report", () => {
+  const { getFirestore } = rootRequire("firebase-admin/firestore");
   const { initializeApp } = rootRequire("firebase-admin/app");
   const app = initializeApp({ projectId: "fuw-clmis-report-test" }, "report-test");
   const db = getFirestore(app);
 
   assert.equal(typeof db.collection("equipment").count, "function");
-  assert.equal(typeof db.collection("invoices").aggregate, "function");
-  assert.equal(typeof AggregateField.sum, "function");
+  const nonVoidInvoices = db.collection("invoices").where("status", "!=", "void");
+  assert.equal(typeof nonVoidInvoices.get, "function");
 });
 
 test("Vercel operational-report endpoint verifies revocation and serializes the report", async () => {

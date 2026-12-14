@@ -107,9 +107,12 @@ test("internal invoices validate active researcher or student client profiles", 
 });
 
 test("financial reports calculate invoice, payment and outstanding totals", () => {
-  assert.match(backend, /AggregateField\.sum\("totalKobo"\)/);
-  assert.match(backend, /AggregateField\.sum\("paidKobo"\)/);
-  assert.match(backend, /AggregateField\.sum\("balanceKobo"\)/);
+  assert.match(backend, /\.where\("status",\s*"!=",\s*"void"\)\s*\.get\(\)/);
+  assert.match(backend, /\["totalInvoicedKobo",\s*"totalKobo"\]/);
+  assert.match(backend, /\["totalPaidKobo",\s*"paidKobo"\]/);
+  assert.match(backend, /\["totalOutstandingKobo",\s*"balanceKobo"\]/);
+  assert.match(backend, /Number\.isFinite\(amount\)/);
+  assert.doesNotMatch(backend, /AggregateField\.sum/);
   assert.match(backend, /totalOutstandingKobo/);
 });
 

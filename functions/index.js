@@ -5,7 +5,7 @@ const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
-const { getFirestore, FieldValue, Timestamp, AggregateField } = require("firebase-admin/firestore");
+const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 const { isIP } = require("net");
 
 function normalizeFirebasePrivateKey(value) {
@@ -5480,17 +5480,27 @@ exports.getOperationalReport = onCall(async req => {
       count("payments", "report_count_payments").then(value => { report.paymentRecords = value; }),
       runOperationalReportStage("report_invoice_totals", () => db.collection("invoices")
         .where("status", "!=", "void")
-        .aggregate({
-          totalInvoicedKobo: AggregateField.sum("totalKobo"),
-          totalPaidKobo: AggregateField.sum("paidKobo"),
-          totalOutstandingKobo: AggregateField.sum("balanceKobo")
-        })
         .get())
-        .then(snapshot => {
-          const totals = snapshot.data();
-          report.totalInvoicedKobo = totals.totalInvoicedKobo || 0;
-          report.totalPaidKobo = totals.totalPaidKobo || 0;
-          report.totalOutstandingKobo = totals.totalOutstandingKobo || 0;
+        .then(invoiceSnapshot => {
+          const totals = {
+            totalInvoicedKobo: 0,
+            totalPaidKobo: 0,
+            totalOutstandingKobo: 0
+          };
+          for (const invoiceDocument of invoiceSnapshot.docs) {
+            const invoice = invoiceDocument.data();
+            for (const [totalKey, field] of [
+              ["totalInvoicedKobo", "totalKobo"],
+              ["totalPaidKobo", "paidKobo"],
+              ["totalOutstandingKobo", "balanceKobo"]
+            ]) {
+              const amount = invoice[field];
+              if (typeof amount === "number" && Number.isFinite(amount)) {
+                totals[totalKey] += amount;
+              }
+            }
+          }
+          Object.assign(report, totals);
         })
     );
   }

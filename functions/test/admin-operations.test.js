@@ -135,7 +135,10 @@ class QueryReference {
     }
     return { docs };
   }
-  async get() { return this.snapshot(); }
+  async get() {
+    if (this.database.queryErrors.has(this.name)) throw this.database.queryErrors.get(this.name);
+    return this.snapshot();
+  }
   count() {
     const query = this;
     return {
@@ -251,6 +254,7 @@ class MemoryFirestore {
     this.aggregateError = null;
     this.readErrors = new Map();
     this.countErrors = new Map();
+    this.queryErrors = new Map();
   }
   doc(pathName) { return new DocumentReference(this, pathName); }
   collection(name) { return new CollectionReference(this, name); }
@@ -482,14 +486,29 @@ test("Vercel Admin auth uses ADC without replacing existing external credentials
 test("operational report authorizes an active administrator and filters invoice totals", async () => {
   const { db, internals } = makeHarness();
   db.seed(`users/${ADMIN_UID}`, { uid: ADMIN_UID, role: "administrator", status: "active" });
-  db.seed("invoices/issued", {
+  db.seed("invoices/issued-a", {
     status: "issued", totalKobo: 1000, paidKobo: 300, balanceKobo: 700
   });
-  db.seed("invoices/paid", {
+  db.seed("invoices/paid-b", {
     status: "paid", totalKobo: 250, paidKobo: 250, balanceKobo: 0
   });
+  db.seed("invoices/issued-c", {
+    status: "issued", totalKobo: 700, paidKobo: 200, balanceKobo: 500
+  });
+  db.seed("invoices/issued-d", {
+    status: "issued", totalKobo: 400, paidKobo: 0, balanceKobo: 400
+  });
   db.seed("invoices/void", {
-    status: "void", totalKobo: 900, paidKobo: 0, balanceKobo: 900
+    status: "void", totalKobo: 900000, paidKobo: 800000, balanceKobo: 100000
+  });
+  db.seed("invoices/missing-paid-and-balance", {
+    status: "issued", totalKobo: 70
+  });
+  db.seed("invoices/missing-total", {
+    status: "issued", paidKobo: 50, balanceKobo: 50
+  });
+  db.seed("invoices/nonnumeric", {
+    status: "issued", totalKobo: "bad", paidKobo: null, balanceKobo: {}
   });
 
   const report = await internals.getOperationalReport({
@@ -497,10 +516,10 @@ test("operational report authorizes an active administrator and filters invoice 
   });
 
   assert.equal(report.generatedByRole, "administrator");
-  assert.equal(report.invoices, 3);
-  assert.equal(report.totalInvoicedKobo, 1250);
-  assert.equal(report.totalPaidKobo, 550);
-  assert.equal(report.totalOutstandingKobo, 700);
+  assert.equal(report.invoices, 8, "invoice count includes all invoice records, including void and incomplete records");
+  assert.equal(report.totalInvoicedKobo, 2420);
+  assert.equal(report.totalPaidKobo, 800);
+  assert.equal(report.totalOutstandingKobo, 1650);
   assert.equal(db.transactionCalls, 0, "report authorization should not open a write transaction");
 });
 
@@ -544,11 +563,11 @@ test("operational report returns zero totals for empty invoices and ignores miss
   assert.equal(report.totalOutstandingKobo, 0);
 });
 
-test("operational report propagates Firestore aggregation failures", async () => {
+test("operational report propagates invoice query failures with the report stage", async () => {
   const { db, internals } = makeHarness();
   db.seed(`users/${ADMIN_UID}`, { uid: ADMIN_UID, role: "administrator", status: "active" });
   const queryError = Object.assign(new Error("simulated Firestore query failure"), { code: 9 });
-  db.aggregateError = queryError;
+  db.queryErrors.set("invoices", queryError);
 
   await assert.rejects(internals.getOperationalReport({
     auth: { uid: ADMIN_UID }, data: {}
@@ -568,10 +587,10 @@ test("operational report preserves Firebase errors and identifies every failed F
     { stage: "report_count_reagent_stock_batches", collection: "reagentStockBatches" },
     { stage: "report_count_invoices", collection: "invoices" },
     { stage: "report_count_payments", collection: "payments" },
-    { stage: "report_invoice_totals", aggregate: true }
+    { stage: "report_invoice_totals", query: true }
   ];
 
-  for (const { stage, path: profilePath, collection, aggregate } of stages) {
+  for (const { stage, path: profilePath, collection, query } of stages) {
     const { db, internals } = makeHarness();
     db.seed(`users/${ADMIN_UID}`, { role: "administrator", status: "active" });
     const firestoreError = Object.assign(new Error("internal Firestore detail"), {
@@ -580,7 +599,7 @@ test("operational report preserves Firebase errors and identifies every failed F
     });
     if (profilePath) db.readErrors.set(profilePath, firestoreError);
     if (collection) db.countErrors.set(collection, firestoreError);
-    if (aggregate) db.aggregateError = firestoreError;
+    if (query) db.queryErrors.set("invoices", firestoreError);
 
     await assert.rejects(internals.getOperationalReport({
       auth: { uid: ADMIN_UID }, data: {}
