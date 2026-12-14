@@ -24,13 +24,14 @@ const page = mountShell(session, {
   pageId: "inventory",
   title: "Reagent Inventory"
 });
+page.classList.add("inventory-page");
 
 const content = page;
 content.innerHTML = `
 <section class="section-card">
   <div class="section-heading">
     <div><h2>Stock overview</h2><p>Reagents, available quantities and reorder alerts.</p></div>
-    <button type="button" class="btn btn-secondary" id="inventory-refresh">Refresh</button>
+    <button type="button" class="btn btn--outline" id="inventory-refresh">Refresh</button>
   </div>
   <div id="inventory-feedback" aria-live="polite"></div>
   <div id="inventory-summary" class="stats-grid"></div>
